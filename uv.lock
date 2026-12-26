@@ -9,7 +9,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-19T22:58:46.524228Z"
+exclude-newer = "2026-12-19T22:58:47.838954Z"
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
@@ -697,7 +697,7 @@ numpy = [
 
 [[package]]
 name = "ortho-mosaic"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "array-type" },
