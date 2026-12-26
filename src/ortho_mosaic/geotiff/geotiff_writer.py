@@ -37,6 +37,12 @@ _SUPPORTED = (
     np.dtype(np.float64),
 )
 
+_ALPHA_TYPES = (np.dtype(np.uint8), np.dtype(np.uint16))
+"""Data types whose alpha band GDAL takes as the mask."""
+
+_QUARTERS = ((0, 0), (0, 1), (1, 0), (1, 1))
+"""Row and column offsets of the cells of a 2 x 2 block, in row-major order."""
+
 
 @dataclass(frozen=True)
 class GeoTiffWriter:
@@ -124,17 +130,24 @@ class GeoTiffWriter:
         ------
         ValueError
             If the data type is not supported, the nodata value does not fit the
-            data type, the predictor does not suit it, or a classic TIFF would pass
-            4 GiB.
+            data type, an alpha band is asked of a type other than 8 or 16-bit
+            unsigned, the predictor does not suit the type, or a classic TIFF
+            would pass 4 GiB.
         """
         values = np.asarray(raster.values)
         dtype = values.dtype
         if dtype not in _SUPPORTED:
             raise ValueError(f"Invalid data type: {dtype} is not supported.")
-        bands = values.reshape(*raster.grid.shape, -1).astype(dtype.newbyteorder("<"))
+        if encoding == NoDataEncoding.ALPHA and dtype not in _ALPHA_TYPES:
+            raise ValueError(
+                f"Invalid encoding: GDAL ignores the alpha of {dtype}; use VALUE."
+            )
+        bands = values.reshape(*raster.grid.shape, -1).astype(
+            dtype.newbyteorder("<"), copy=False
+        )
         fill = self._fill_value(dtype, encoding, nodata)
         predictor = self._predictor(dtype)
-        levels = self._levels(bands, raster.is_valid, fill)
+        levels = self._levels(bands, raster.is_valid)
         sample_count = int(np.size(bands, 2)) + (encoding == NoDataEncoding.ALPHA)
         is_big = self._is_big(levels, sample_count, dtype)
         is_alpha = encoding == NoDataEncoding.ALPHA
@@ -180,7 +193,9 @@ class GeoTiffWriter:
             _ = file.write(b"\0" * position)
             for level in reversed(range(len(levels))):
                 data, mask = levels[level]
-                for tile in self._compressed_tiles(data, mask, is_alpha, predictor):
+                for tile in self._compressed_tiles(
+                    data, mask, is_alpha, fill, predictor
+                ):
                     offsets[level].append(file.tell())
                     byte_counts[level].append(len(tile))
                     _ = file.write(tile)
@@ -241,7 +256,7 @@ class GeoTiffWriter:
                 return self.predictor
 
     def _levels(
-        self, bands: np.ndarray, mask: BoolArray, fill: float | None
+        self, bands: np.ndarray, mask: BoolArray
     ) -> list[tuple[np.ndarray, BoolArray]]:
         """Return the full image and its overviews, each with its valid cells."""
         levels = [(bands, mask)]
@@ -251,52 +266,66 @@ class GeoTiffWriter:
         ):
             data, valid = levels[-1]
             levels.append(self._halved(data, valid))
-        if fill is None:
-            return levels
-        filled: list[tuple[np.ndarray, BoolArray]] = []
-        for data, valid in levels:
-            copy = data.copy()
-            copy[~valid] = fill
-            filled.append((copy, valid))
-        return filled
+        return levels
 
     def _halved(
         self, data: np.ndarray, valid: BoolArray
     ) -> tuple[np.ndarray, BoolArray]:
-        """Return the level of half resolution, ceiling dimensions."""
+        """
+        Return the level of half resolution, ceiling dimensions.
+
+        The four cells of every block are the four strided quarters of the level,
+        accumulated in place, so the work arrays are a quarter of the level.
+        """
         height, width = len(data), int(np.size(data, 1))
-        padded_height, padded_width = height + height % 2, width + width % 2
-        values = np.zeros(
-            (padded_height, padded_width, int(np.size(data, 2))), dtype=np.float64
-        )
-        # Invalid cells may hold NaN, which a zero weight would not cancel.
-        values[:height, :width] = np.where(valid[..., None], data, 0)
-        weights = np.zeros((padded_height, padded_width), dtype=np.float64)
-        weights[:height, :width] = valid
-        blocks = values.reshape(padded_height // 2, 2, padded_width // 2, 2, -1)
-        block_weights = weights.reshape(padded_height // 2, 2, padded_width // 2, 2)
-        counts = np.sum(block_weights, axis=(1, 3))
-        half_height, half_width = padded_height // 2, padded_width // 2
-        is_valid = counts > 0.0
+        half_height, half_width = -(-height // 2), -(-width // 2)
+        bands = int(np.size(data, 2))
+        counts = np.zeros((half_height, half_width), dtype=np.int64)
+        is_float = np.issubdtype(data.dtype, np.floating)
         match self.overview_resampling:
             case OverviewResampling.AVERAGE:
-                sums = np.sum(blocks * block_weights[..., None], axis=(1, 3))
-                result = sums / np.maximum(counts, 1.0)[..., None]
+                # Floats sum in 64 bits; integer sums are exact, and twice the sum
+                # of four 16-bit values plus four still fits 32 bits.
+                accumulator = (
+                    np.float64
+                    if is_float
+                    else np.int32
+                    if data.dtype.itemsize <= 2
+                    else np.int64
+                )
+                sums = np.zeros((half_height, half_width, bands), dtype=accumulator)
+                for row, column in _QUARTERS:
+                    quarter = data[row::2, column::2]
+                    is_counted = valid[row::2, column::2]
+                    rows, columns = len(quarter), int(np.size(quarter, 1))
+                    # Invalid cells may hold NaN, which a zero weight would not cancel.
+                    sums[:rows, :columns] += np.where(is_counted[..., None], quarter, 0)
+                    counts[:rows, :columns] += is_counted
+                divisor = np.maximum(counts, 1)[..., None]
+                if is_float:
+                    sums /= divisor
+                else:
+                    # Round half away from zero, exactly and in place, in integers.
+                    is_negative = sums < 0
+                    _ = np.abs(sums, out=sums)
+                    sums *= 2
+                    sums += divisor
+                    sums //= 2 * divisor
+                    _ = np.negative(sums, out=sums, where=is_negative)
+                result = sums.astype(data.dtype)
             case OverviewResampling.NEAREST:
-                flat_weights = block_weights.transpose(0, 2, 1, 3).reshape(
-                    half_height, half_width, 4
-                )
-                first = np.argmax(flat_weights, axis=2)
-                flat = blocks.transpose(0, 2, 1, 3, 4).reshape(
-                    half_height, half_width, 4, -1
-                )
-                result = np.take_along_axis(flat, first[..., None, None], axis=2)[
-                    :, :, 0
-                ]
-        if np.issubdtype(data.dtype, np.integer):
-            limits = np.iinfo(data.dtype)
-            result = np.clip(np.rint(result), limits.min, limits.max)
-        return result.astype(data.dtype), is_valid
+                result = np.zeros((half_height, half_width, bands), dtype=data.dtype)
+                for row, column in _QUARTERS:
+                    quarter = data[row::2, column::2]
+                    is_counted = valid[row::2, column::2]
+                    rows, columns = len(quarter), int(np.size(quarter, 1))
+                    # The first valid cell of the block, in row-major order.
+                    is_taken = np.logical_and(
+                        is_counted, np.equal(counts[:rows, :columns], 0)
+                    )
+                    result[:rows, :columns][is_taken] = quarter[is_taken]
+                    counts[:rows, :columns] += is_counted
+        return result, counts > 0
 
     def _is_big(
         self, levels: list[tuple[np.ndarray, BoolArray]], samples: int, dtype: np.dtype
@@ -321,7 +350,12 @@ class GeoTiffWriter:
         return -(-height // self.tile_size) * -(-width // self.tile_size)
 
     def _compressed_tiles(
-        self, data: np.ndarray, valid: BoolArray, is_alpha: bool, predictor: Predictor
+        self,
+        data: np.ndarray,
+        valid: BoolArray,
+        is_alpha: bool,
+        fill: float | None,
+        predictor: Predictor,
     ) -> Iterator[bytes]:
         """Yield the compressed tiles of a level in row-major order."""
         size = self.tile_size
@@ -338,8 +372,11 @@ class GeoTiffWriter:
             """Return the compressed bytes of the tile at a corner."""
             row, column = corner
             block = data[row : row + size, column : column + size]
+            is_valid = valid[row : row + size, column : column + size]
+            if fill is not None:
+                block = np.where(is_valid[..., None], block, fill).astype(data.dtype)
             if is_alpha:
-                alpha = valid[row : row + size, column : column + size]
+                alpha = is_valid
                 maximum = (
                     np.iinfo(data.dtype).max
                     if np.issubdtype(data.dtype, np.integer)

@@ -14,7 +14,8 @@ class NoDataEncoding(StrEnum):
         elevation models.
     ALPHA : str
         An extra alpha band, the largest value where cells hold a value and zero
-        elsewhere; suits images.
+        elsewhere; suits images. Only 8 and 16-bit unsigned rasters take it, the
+        types whose alpha GDAL reads as the mask.
     NONE : str
         Not marked: invalid cells keep whatever value they hold.
     """

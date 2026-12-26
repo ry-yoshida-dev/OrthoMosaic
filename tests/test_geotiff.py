@@ -151,6 +151,14 @@ def test_validation(tmp_path: Path) -> None:
                 GRID, np.zeros(GRID.shape, np.float32), np.ones(GRID.shape, np.bool_)
             ),
         )
+    with pytest.raises(ValueError, match="alpha"):
+        GeoTiffWriter().write(
+            tmp_path / "a.tif",
+            Raster(
+                GRID, np.zeros(GRID.shape, np.float32), np.ones(GRID.shape, np.bool_)
+            ),
+            encoding=NoDataEncoding.ALPHA,
+        )
     with pytest.raises(ValueError, match="needs compression"):
         GeoTiffWriter(
             compression=Compression.NONE, predictor=Predictor.HORIZONTAL
