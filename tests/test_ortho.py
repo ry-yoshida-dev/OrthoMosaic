@@ -1,0 +1,421 @@
+import numpy as np
+import pytest
+from array_type import Float32Array, Float64Array, Int64Array
+from scipy.interpolate import RegularGridInterpolator
+
+from ortho_mosaic import Device
+from ortho_mosaic.ortho import (
+    AlphaExpansionLabeler,
+    BestViewLabeler,
+    Blending,
+    DataTerm,
+    ExposureCompensation,
+    FeatherBlender,
+    GainCompensator,
+    HeightField,
+    MultibandBlender,
+    NoBlending,
+    NoCompensation,
+    OrthoCandidates,
+    SeamCost,
+    SurfaceInterpolation,
+    TrueOrtho,
+    TrueOrthoGenerator,
+    ViewLayer,
+    ViewSelection,
+)
+from ortho_mosaic.raster import Raster, RasterGrid
+
+from .aerial import (
+    AERIAL_GRID,
+    PinholeView,
+    aerial_block,
+    aerial_surface,
+    trace,
+    true_colors,
+)
+
+GAINS = [1.0, 0.85, 1.1, 0.95, 1.0, 1.15, 0.9]
+
+
+@pytest.fixture(scope="module")
+def views() -> list[PinholeView]:
+    return aerial_block()
+
+
+@pytest.fixture(scope="module")
+def ortho(views: list[PinholeView]) -> TrueOrtho:
+    surface, _ = aerial_surface()
+    return TrueOrthoGenerator(device=Device.CPU).generate(surface, views)
+
+
+def rough_surface() -> Raster:
+    rng = np.random.default_rng(0)
+    grid = RasterGrid(100.0, 500.0, 0.5, 80, 60)
+    heights = 10.0 + np.cumsum(np.cumsum(rng.normal(0.0, 0.3, grid.shape), 0), 1) * 0.05
+    heights[20:30, 30:45] += 8.0
+    return Raster(grid, heights, np.ones(grid.shape, np.bool_))
+
+
+def sampled_clearance(
+    surface: Raster,
+    interpolation: SurfaceInterpolation,
+    point: Float64Array,
+    eye: Float64Array,
+) -> float:
+    """Return the most the surface rises above a segment, in cells, by dense sampling."""
+    grid = surface.grid
+    is_bilinear = interpolation == SurfaceInterpolation.BILINEAR
+    surface_at = RegularGridInterpolator(
+        (grid.row_centers()[::-1], grid.column_centers()),
+        np.asarray(surface.values, dtype=np.float64)[::-1],
+        method="linear" if is_bilinear else "nearest",
+        bounds_error=False,
+        fill_value=None,
+    )
+    if interpolation == SurfaceInterpolation.BILINEAR:
+        lower = np.array([grid.column_centers()[0], grid.row_centers()[-1]])
+        upper = np.array([grid.column_centers()[-1], grid.row_centers()[0]])
+    else:
+        lower, upper = grid.lower, grid.upper
+    samples = point + np.linspace(0.0, 1.0, 20001)[1:, None] * (eye - point)
+    is_inside = np.all(
+        np.logical_and(samples[:, :2] >= lower, samples[:, :2] <= upper), axis=1
+    )
+    samples = samples[is_inside]
+    if len(samples) == 0:
+        return -np.inf
+    rises = (surface_at(samples[:, [1, 0]]) - samples[:, 2]) / grid.cell_size
+    return float(np.max(rises))
+
+
+@pytest.mark.parametrize("interpolation", list(SurfaceInterpolation))
+def test_height_field_matches_dense_sampling(
+    interpolation: SurfaceInterpolation,
+) -> None:
+    surface = rough_surface()
+    field = HeightField(surface, interpolation, device=Device.CPU)
+    rng = np.random.default_rng(1)
+    centers = surface.grid.cell_centers().reshape(-1, 2)
+    points = np.concatenate(
+        [centers, np.asarray(surface.values, dtype=np.float64).reshape(-1, 1)], 1
+    )
+    compared = 0
+    for trial in range(4):
+        eye = np.array(
+            [rng.uniform(80, 160), rng.uniform(450, 540), rng.uniform(20, 60)]
+        )
+        is_visible = field.is_visible(points, eye)
+        for index in range(trial, len(points), 80):
+            rise = sampled_clearance(
+                surface, interpolation, points[index : index + 1].reshape(3), eye
+            )
+            # Dense sampling cannot settle rays that graze the clearance.
+            if abs(rise - field.clearance) < 0.003:
+                continue
+            compared += 1
+            assert is_visible[index] == (rise <= field.clearance)
+    assert compared > 200
+
+
+def test_height_field_shadow_of_a_wall() -> None:
+    grid = RasterGrid(0.0, 10.0, 1.0, 10, 10)
+    heights = np.zeros(grid.shape)
+    heights[:, 5] = 4.0
+    surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
+    field = HeightField(surface, device=Device.CPU)
+    centers = grid.cell_centers().reshape(-1, 2)
+    points = np.concatenate([centers, heights.reshape(-1, 1)], axis=1)
+    # An eye high to the east: the wall's columns span x in [5, 6] and rise to 4.
+    eye = np.array([20.0, 5.0, 60.0])
+    is_visible = field.is_visible(points, eye).reshape(grid.shape)
+    x = centers[:, 0].reshape(grid.shape)
+    # The ray from x reaches height 4 at x + 4 (20 - x) / 60, clear if before x = 5.
+    expected = np.logical_or(x > 5.0, x + 4.0 * (20.0 - x) / 60.0 < 5.0)
+    assert not np.all(expected)
+    np.testing.assert_array_equal(is_visible, expected)
+    # Straight above, every point is visible.
+    assert np.all(field.is_visible(points[[2, 3]], np.array([2.5, 9.5, 50.0])))
+
+
+def test_height_field_validation() -> None:
+    grid = RasterGrid(0.0, 2.0, 1.0, 2, 2)
+    with pytest.raises(ValueError, match="single band"):
+        _ = HeightField(Raster(grid, np.zeros((2, 2, 3)), np.ones((2, 2), np.bool_)))
+    with pytest.raises(ValueError, match="finite heights"):
+        _ = HeightField(Raster(grid, np.zeros((2, 2)), np.zeros((2, 2), np.bool_)))
+    surface = Raster(grid, np.zeros((2, 2)), np.ones((2, 2), np.bool_))
+    with pytest.raises(ValueError, match="clearance"):
+        _ = HeightField(surface, clearance=-1.0)
+    field = HeightField(surface, device=Device.CPU)
+    with pytest.raises(ValueError, match="shape"):
+        _ = field.is_visible(np.zeros((3, 2)), np.zeros(3))
+
+
+def test_true_ortho_matches_the_scene(ortho: TrueOrtho) -> None:
+    _, is_edge = aerial_surface()
+    errors = np.mean(np.abs(np.asarray(ortho.image.values) - true_colors()), axis=2)
+    is_valid = ortho.image.is_valid
+    assert np.mean(is_valid) > 0.99
+    np.testing.assert_array_equal(is_valid, ortho.labels >= 0)
+    is_scored = np.logical_and(is_valid, ~is_edge)
+    assert np.median(errors[is_scored]) < 0.003
+    assert np.percentile(errors[is_scored], 99) < 0.01
+    # Only pixels straddling a box edge in a photograph mix wall and ground.
+    assert np.sum(errors[is_scored] > 0.15) <= 5
+    assert np.all(np.equal(np.asarray(ortho.image.values)[~is_valid], 0.0))
+
+
+def test_every_cell_shows_a_view_that_sees_it(
+    ortho: TrueOrtho, views: list[PinholeView]
+) -> None:
+    surface, is_edge = aerial_surface()
+    centers = AERIAL_GRID.cell_centers()
+    heights = np.asarray(surface.values)
+    blocked = 0
+    scored = 0
+    for index, view in enumerate(views):
+        rows, columns = np.nonzero(
+            np.logical_and(np.equal(ortho.labels, index), ~is_edge)
+        )
+        points = np.concatenate(
+            [centers[rows, columns], heights[rows, columns][:, None]], axis=1
+        )
+        origins = np.tile(view.camera_center, (len(points), 1))
+        hits, _ = trace(origins, points - origins)
+        blocked += int(np.sum(np.linalg.norm(hits - points, axis=1) > 0.05))
+        scored += len(points)
+    assert scored > 0.9 * AERIAL_GRID.cell_count
+    assert blocked <= 0.001 * scored
+
+
+def test_gain_compensation_evens_out_exposures() -> None:
+    surface, is_edge = aerial_surface()
+    views = aerial_block(GAINS)
+    results = {
+        compensation: TrueOrthoGenerator(
+            compensator=compensation.build(), device=Device.CPU
+        ).generate(surface, views)
+        for compensation in ExposureCompensation
+    }
+    np.testing.assert_array_equal(results[ExposureCompensation.NONE].gains, 1.0)
+    gains = results[ExposureCompensation.GAIN].gains
+    # The compensated exposures spread far less than the photographed ones.
+    exposures = np.asarray(GAINS)[:, None] * gains
+    assert np.std(exposures) < 0.4 * np.std(GAINS)
+    errors = {
+        compensation: np.median(
+            np.mean(np.abs(np.asarray(result.image.values) - true_colors()), axis=2)[
+                np.logical_and(result.image.is_valid, ~is_edge)
+            ]
+        )
+        for compensation, result in results.items()
+    }
+    assert errors[ExposureCompensation.GAIN] < 0.5 * errors[ExposureCompensation.NONE]
+
+
+def test_gain_compensator_recovers_a_ratio() -> None:
+    rng = np.random.default_rng(2)
+    nodes = np.arange(500)
+    colors = rng.uniform(0.2, 0.8, (500, 3)).astype(np.float32)
+    candidates = OrthoCandidates(
+        np.concatenate([nodes, nodes]),
+        np.repeat([0, 1], 500),
+        np.ones(1000),
+        np.concatenate([colors, 0.8 * colors]),
+        500,
+        2,
+    )
+    gains = GainCompensator(gain_deviation=100.0).gains(candidates)
+    np.testing.assert_allclose(gains[1, :] / gains[0, :], 1.25, rtol=1e-3)
+    # The default prior keeps the gains nearer one, as in the paper.
+    shrunk = GainCompensator().gains(candidates)
+    ratios = shrunk[1, :] / shrunk[0, :]
+    assert 1.0 < ratios.item(np.argmin(ratios)) <= ratios.item(np.argmax(ratios)) < 1.25
+    with pytest.raises(ValueError, match="deviations"):
+        _ = GainCompensator(noise_deviation=0.0)
+
+
+@pytest.mark.parametrize("data_term", list(DataTerm))
+def test_data_terms(data_term: DataTerm, views: list[PinholeView]) -> None:
+    surface, is_edge = aerial_surface()
+    result = TrueOrthoGenerator(data_term=data_term, device=Device.CPU).generate(
+        surface, views
+    )
+    errors = np.mean(np.abs(np.asarray(result.image.values) - true_colors()), axis=2)
+    assert np.median(errors[np.logical_and(result.image.is_valid, ~is_edge)]) < 0.005
+
+
+def test_nadir_view_wins_by_vertical_angle(views: list[PinholeView]) -> None:
+    surface, _ = aerial_surface()
+    result = TrueOrthoGenerator(
+        data_term=DataTerm.VERTICAL_ANGLE,
+        labeler=BestViewLabeler(),
+        label_stride=1,
+        device=Device.CPU,
+    ).generate(surface, views)
+    # The nadir camera is above the grid center and sees it.
+    assert result.labels[80, 100] == 4
+
+
+def test_alpha_expansion_places_fewer_seams() -> None:
+    rng = np.random.default_rng(4)
+    rows, columns, view_count = 30, 40, 3
+    node_count = rows * columns
+    nodes = np.tile(np.arange(node_count), view_count)
+    views = np.repeat(np.arange(view_count), node_count)
+    # Nearly equal scores and agreeing colors: the best view flips at random.
+    scores = 1.0 + rng.uniform(0.0, 0.05, len(nodes))
+    colors = np.tile(rng.uniform(0.0, 1.0, (node_count, 3)), (view_count, 1)).astype(
+        np.float32
+    )
+    candidates = OrthoCandidates(nodes, views, scores, colors, node_count, view_count)
+
+    def seams(labels: Int64Array) -> int:
+        grid = labels.reshape(rows, columns)
+        vertical = np.count_nonzero(np.not_equal(grid[1:], grid[:-1]))
+        return int(vertical + np.count_nonzero(np.not_equal(grid[:, 1:], grid[:, :-1])))
+
+    best = seams(BestViewLabeler().label(candidates, (rows, columns)))
+    expanded = seams(AlphaExpansionLabeler().label(candidates, (rows, columns)))
+    assert best > 1000
+    assert expanded < 0.1 * best
+
+
+def test_invalid_surface_cells_stay_invalid(views: list[PinholeView]) -> None:
+    surface, _ = aerial_surface()
+    is_valid = np.ones(AERIAL_GRID.shape, np.bool_)
+    is_valid[50:70, 120:150] = False
+    holed = Raster(AERIAL_GRID, surface.values, is_valid)
+    result = TrueOrthoGenerator(device=Device.CPU).generate(holed, views)
+    assert not np.any(result.image.is_valid[~is_valid])
+    assert np.all(np.equal(result.labels[~is_valid], -1))
+
+
+@pytest.mark.parametrize("blending", list(Blending))
+def test_blenders_keep_agreeing_views(blending: Blending) -> None:
+    rng = np.random.default_rng(3)
+    height, width = 70, 90
+    image = rng.uniform(0.0, 1.0, (height, width, 3)).astype(np.float32)
+    labels = np.zeros((height, width), np.int64)
+    labels[:, 40:] = 1
+    labels[50:, :20] = 2
+    labels[:3, :3] = -1
+    blender = blending.build()
+    layers: list[ViewLayer] = []
+    for view in range(3):
+        rows, columns = np.nonzero(np.equal(labels, view))
+        margin, alignment = blender.margin, blender.alignment
+        top = max(int(rows.min()) - margin, 0) // alignment * alignment
+        left = max(int(columns.min()) - margin, 0) // alignment * alignment
+        bottom = min(int(rows.max()) + margin + 1, height)
+        right = min(int(columns.max()) + margin + 1, width)
+        is_seen = rng.uniform(size=(bottom - top, right - left)) < 0.7
+        is_seen = np.logical_or(is_seen, np.equal(labels[top:bottom, left:right], view))
+        layers.append(
+            ViewLayer(view, top, left, image[top:bottom, left:right], is_seen)
+        )
+    result = blender.blend(labels, layers)
+    is_labeled = labels >= 0
+    np.testing.assert_allclose(result[is_labeled], image[is_labeled], atol=2e-3)
+
+
+def test_multiband_blending_hides_an_exposure_step() -> None:
+    height, width = 64, 128
+    labels = np.zeros((height, width), np.int64)
+    labels[:, 64:] = 1
+    flat = np.full((height, width, 3), 0.5, dtype=np.float32)
+    seen = np.ones((height, width), np.bool_)
+    layers = [ViewLayer(0, 0, 0, flat, seen), ViewLayer(1, 0, 0, flat * 1.2, seen)]
+
+    def largest_step(image: Float32Array) -> float:
+        steps = np.abs(np.diff(image, axis=1))
+        return steps.astype(np.float64).item(np.argmax(steps))
+
+    steps = {
+        type(blender).__name__: largest_step(blender.blend(labels, layers))
+        for blender in (MultibandBlender(), FeatherBlender(), NoBlending())
+    }
+    assert steps["NoBlending"] == pytest.approx(0.1, abs=1e-6)
+    assert steps["MultibandBlender"] < 0.02
+    assert steps["FeatherBlender"] < 0.02
+
+
+def test_candidates() -> None:
+    candidates = OrthoCandidates(
+        np.array([1, 0, 1, 2]),
+        np.array([1, 0, 0, 1]),
+        np.array([2.0, 1.0, 4.0, 3.0]),
+        np.array([[0.1] * 3, [0.2] * 3, [0.3] * 3, [0.4] * 3], dtype=np.float32),
+        4,
+        2,
+    )
+    np.testing.assert_array_equal(candidates.views, [0, 0, 1, 1])
+    np.testing.assert_array_equal(candidates.nodes, [0, 1, 1, 2])
+    np.testing.assert_array_equal(candidates.best_views(), [0, 0, 1, -1])
+    np.testing.assert_allclose(candidates.relative_costs(), [0.0, 0.0, 0.5, 0.0])
+    entries, is_found = candidates.find(np.array([1, 2, 3, 0]), np.array([1, 0, 1, -1]))
+    np.testing.assert_array_equal(is_found, [True, False, False, False])
+    assert entries[0] == 2
+    with pytest.raises(ValueError, match="once"):
+        _ = OrthoCandidates(
+            np.array([0, 0]),
+            np.array([0, 0]),
+            np.ones(2),
+            np.zeros((2, 3), np.float32),
+            1,
+            1,
+        )
+    with pytest.raises(ValueError, match="positive"):
+        _ = OrthoCandidates(
+            np.array([0]),
+            np.array([0]),
+            np.zeros(1),
+            np.zeros((1, 3), np.float32),
+            1,
+            1,
+        )
+
+
+def test_seam_cost() -> None:
+    candidates = OrthoCandidates(
+        np.array([0, 1, 0, 1]),
+        np.array([0, 0, 1, 1]),
+        np.ones(4),
+        np.array([[0.0] * 3, [0.5] * 3, [0.2] * 3, [0.5] * 3], dtype=np.float32),
+        3,
+        2,
+    )
+    cost = SeamCost(candidates, np.array([0, 1]), np.array([1, 2]), 0.1, 2.0)
+    edges = np.array([0, 0, 0, 1])
+    first = np.array([0, 0, 1, 0])
+    second = np.array([1, 0, -1, 1])
+    # Edge 0: differences 0.2 at node 0 and 0 at node 1; edge 1: node 2 unseen.
+    np.testing.assert_allclose(cost.costs(edges, first, second), [0.3, 0.0, 0.0, 0.1])
+
+
+def test_enumerations_build_their_classes() -> None:
+    assert isinstance(ViewSelection.ALPHA_EXPANSION.build(), AlphaExpansionLabeler)
+    assert isinstance(ViewSelection.BEST_VIEW.build(), BestViewLabeler)
+    assert isinstance(ExposureCompensation.GAIN.build(), GainCompensator)
+    assert isinstance(ExposureCompensation.NONE.build(), NoCompensation)
+    assert isinstance(Blending.MULTIBAND.build(), MultibandBlender)
+    assert isinstance(Blending.FEATHER.build(), FeatherBlender)
+    assert isinstance(Blending.NONE.build(), NoBlending)
+
+
+def test_to_uint8(ortho: TrueOrtho) -> None:
+    raster = ortho.to_uint8()
+    values = np.asarray(raster.values)
+    assert values.dtype == np.uint8
+    expected = np.rint(np.asarray(ortho.image.values) * 255.0)
+    np.testing.assert_array_equal(values, expected.astype(np.uint8))
+
+
+def test_generator_validation() -> None:
+    with pytest.raises(ValueError, match="label stride"):
+        _ = TrueOrthoGenerator(label_stride=0)
+    with pytest.raises(ValueError, match="chunk size"):
+        _ = TrueOrthoGenerator(chunk_size=0)
+    with pytest.raises(ValueError, match="weights"):
+        _ = AlphaExpansionLabeler(smoothness=-1.0)
