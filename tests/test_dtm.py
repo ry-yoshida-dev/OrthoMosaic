@@ -60,6 +60,18 @@ def test_terrain_keeps_the_survey_footprint() -> None:
     assert np.all(terrain.is_valid[:, 20:])
 
 
+def test_cloth_post_processing_keeps_hills_as_ground() -> None:
+    # Hills 4 m high every 44 m: the stiff cloth spans them, as the reference
+    # implementation's does, until the slope post-processing snaps it down.
+    rows = np.arange(SCENE_GRID.height, dtype=np.float64)[:, None]
+    hills = np.repeat(2.0 * np.sin(rows / 7.0), SCENE_GRID.width, axis=1)
+    surface = Raster(SCENE_GRID, hills, np.ones(SCENE_GRID.shape, np.bool_))
+    smoothed = CsfGroundFilter(device=Device.CPU).classify(surface)
+    raw = CsfGroundFilter(device=Device.CPU, is_slope_smoothed=False).classify(surface)
+    assert np.all(smoothed)
+    assert np.mean(raw) < 0.5
+
+
 def test_square_opening_matches_scipy() -> None:
     values = np.random.default_rng(3).random((37, 52))
     for half_width in (1, 3, 30):

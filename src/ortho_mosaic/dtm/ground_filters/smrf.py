@@ -25,6 +25,11 @@ class SmrfGroundFilter(GroundFilter):
     it lies within the elevation threshold, plus the scaling factor times the local
     terrain slope, of that terrain.
 
+    As in the paper, the opening is repeated for every whole radius in cells up to
+    the window, and an exact disk opening of radius r costs O(r N), so the filter
+    costs O(R^2 N) for a window of R cells: a coarser grid for this filter, or a
+    smaller window, pays off on fine surfaces.
+
     Parameters
     ----------
     slope : float, default 0.15
