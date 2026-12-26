@@ -138,6 +138,47 @@ def test_height_field_shadow_of_a_wall() -> None:
     assert np.all(field.is_visible(points[[2, 3]], np.array([2.5, 9.5, 50.0])))
 
 
+@pytest.mark.parametrize("interpolation", list(SurfaceInterpolation))
+def test_height_field_border_cells_of_a_georeferenced_grid(
+    interpolation: SurfaceInterpolation,
+) -> None:
+    # Far from the origin, border cell centers round just beyond the patches.
+    grid = RasterGrid(500000.0, 4000000.0, 0.05, 300, 300)
+    rng = np.random.default_rng(5)
+    heights = 30.0 + rng.normal(0.0, 0.01, grid.shape)
+    for _ in range(40):
+        corner = rng.integers(0, 280, 2)
+        row, column = corner.item(0), corner.item(1)
+        heights[row : row + 20, column : column + 20] += rng.uniform(1.0, 3.0)
+    surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
+    field = HeightField(surface, interpolation, device=Device.CPU)
+    eye = np.array([500007.5, 3999992.5, 31.0])
+    border = np.concatenate([np.arange(300) + 299 * 300, np.arange(300) * 300])
+    rows, columns = np.divmod(border, 300)
+    points = np.stack(
+        [
+            grid.origin_x + (columns + 0.5) * grid.cell_size,
+            grid.origin_y - (rows + 0.5) * grid.cell_size,
+            heights[rows, columns],
+        ],
+        axis=1,
+    )
+    is_visible = field.is_visible(points, eye)
+    compared = 0
+    for index in range(0, len(points), 3):
+        rise = sampled_clearance(
+            surface, interpolation, points[index : index + 1].reshape(3), eye
+        )
+        if abs(rise - field.clearance) < 0.01:
+            continue
+        compared += 1
+        assert is_visible[index] == (rise <= field.clearance)
+    assert compared > 100
+    # One eye per point gives the same answers.
+    eyes = np.tile(eye, (len(points), 1))
+    np.testing.assert_array_equal(field.is_visible(points, eyes), is_visible)
+
+
 def test_height_field_validation() -> None:
     grid = RasterGrid(0.0, 2.0, 1.0, 2, 2)
     with pytest.raises(ValueError, match="single band"):
@@ -150,6 +191,8 @@ def test_height_field_validation() -> None:
     field = HeightField(surface, device=Device.CPU)
     with pytest.raises(ValueError, match="shape"):
         _ = field.is_visible(np.zeros((3, 2)), np.zeros(3))
+    with pytest.raises(ValueError, match="eyes"):
+        _ = field.is_visible(np.zeros((3, 3)), np.zeros((2, 3)))
 
 
 def test_true_ortho_matches_the_scene(ortho: TrueOrtho) -> None:

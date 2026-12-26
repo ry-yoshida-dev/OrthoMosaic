@@ -107,17 +107,19 @@ class HeightField:
         object.__setattr__(self, "_level_widths", widths)
         object.__setattr__(self, "_base", base)
 
-    def is_visible(self, points: Float64Array, eye: Float64Array) -> BoolArray:
+    def is_visible(self, points: Float64Array, eyes: Float64Array) -> BoolArray:
         """
-        Return whether points see an eye over the surface.
+        Return whether points see their eyes over the surface.
 
         Parameters
         ----------
         points : Float64Array
             Map x, y and height of points on the surface, (P, 3), usually cell
-            centers at the surface height.
-        eye : Float64Array
-            Map x, y and height of the eye, (3,), such as a camera center.
+            centers at the surface height; points just beyond the patches, such
+            as border cell centers after rounding, are moved onto them.
+        eyes : Float64Array
+            Map x, y and height of one eye for all points, (3,), such as a camera
+            center, or of the eye of every point, (P, 3).
 
         Returns
         -------
@@ -127,38 +129,53 @@ class HeightField:
         Raises
         ------
         ValueError
-            If the points are not (P, 3) or a coordinate is not finite.
+            If the points are not (P, 3), the eyes neither (3,) nor (P, 3), or a
+            coordinate is not finite.
         """
         points = np.asarray(points, dtype=np.float64)
-        eye = np.asarray(eye, dtype=np.float64).reshape(-1)
-        if points.ndim != 2 or np.size(points, 1) != 3 or len(eye) != 3:
-            raise ValueError("Invalid points: shape (P, 3) and an eye of shape (3,).")
-        if not (np.all(np.isfinite(points)) and np.all(np.isfinite(eye))):
+        eyes = np.asarray(eyes, dtype=np.float64)
+        if points.ndim != 2 or np.size(points, 1) != 3:
+            raise ValueError("Invalid points: shape (P, 3).")
+        if eyes.shape not in ((3,), (len(points), 3)):
+            raise ValueError("Invalid eyes: shape (3,) or (P, 3).")
+        if not (np.all(np.isfinite(points)) and np.all(np.isfinite(eyes))):
             raise ValueError("Invalid points: finite coordinates.")
         result = np.ones(len(points), dtype=np.bool_)
         if len(points) == 0 or len(self._level_widths) == 0:
             return result
+        eyes = np.broadcast_to(eyes, points.shape)
         grid = self.surface.grid
         cell = grid.cell_size
         # Patch coordinates: bilinear patches start at the first cell center.
-        shift = 0.5 if self.interpolation == SurfaceInterpolation.BILINEAR else 0.0
+        is_bilinear = self.interpolation == SurfaceInterpolation.BILINEAR
+        shift = 0.5 if is_bilinear else 0.0
+        limits = np.array(
+            [grid.width - int(is_bilinear), grid.height - int(is_bilinear)],
+            dtype=np.float64,
+        )
         starts = np.concatenate(
-            [grid.to_cells(points[:, :2]) - shift, (points[:, 2:] - self._base) / cell],
+            [
+                np.clip(grid.to_cells(points[:, :2]) - shift, 0.0, limits),
+                (points[:, 2:] - self._base) / cell,
+            ],
             axis=1,
         )
-        target = np.concatenate(
-            [
-                grid.to_cells(eye[None, :2])[0] - shift,
-                [(eye.item(2) - self._base) / cell],
-            ]
+        targets = np.concatenate(
+            [grid.to_cells(eyes[:, :2]) - shift, (eyes[:, 2:] - self._base) / cell],
+            axis=1,
         )
         for start in range(0, len(points), self.chunk_size):
             stop = min(start + self.chunk_size, len(points))
-            result[start:stop] = self._march(starts[start:stop], target)
+            result[start:stop] = self._march(starts[start:stop], targets[start:stop])
         return result
 
-    def _march(self, starts: Float64Array, target: Float64Array) -> BoolArray:
-        """Return whether rays from patch coordinates reach a target, (P,)."""
+    def _march(self, starts: Float64Array, targets: Float64Array) -> BoolArray:
+        """
+        Return whether rays from patch coordinates reach their targets, (P,).
+
+        Finished rays stay in the batch, frozen, and the batch is compacted every
+        few iterations, so the device is synchronized rarely.
+        """
         heights, maxima = self._heights, self._maxima
         device, dtype = heights.device, heights.dtype
         is_bilinear = self.interpolation == SurfaceInterpolation.BILINEAR
@@ -166,13 +183,13 @@ class HeightField:
         rows = int(heights.shape[0]) - int(is_bilinear)
         columns = int(heights.shape[1]) - int(is_bilinear)
         origins = torch.tensor(starts, dtype=dtype, device=device)
-        eye = torch.tensor(target, dtype=dtype, device=device)
-        offsets = eye[:2] - origins[:, :2]
+        eyes = torch.tensor(targets, dtype=dtype, device=device)
+        offsets = eyes[:, :2] - origins[:, :2]
         lengths = torch.sqrt(torch.sum(offsets * offsets, dim=1))
         is_vertical = lengths <= 1e-9
         safe = torch.where(is_vertical, torch.ones_like(lengths), lengths)
         directions = offsets / safe[:, None]
-        slopes = (eye[2] - origins[:, 2]) / safe
+        slopes = (eyes[:, 2] - origins[:, 2]) / safe
         top = len(self._level_widths) - 1
         level_offsets = torch.tensor(self._offsets[:-1], device=device)
         level_widths = torch.tensor(self._level_widths, device=device)
@@ -182,6 +199,9 @@ class HeightField:
         active = torch.nonzero(~is_vertical).reshape(-1)
         distances = torch.zeros(len(active), dtype=dtype, device=device)
         levels = torch.zeros(len(active), dtype=torch.int64, device=device)
+        is_done = torch.zeros(len(active), dtype=torch.bool, device=device)
+        is_hit = torch.zeros(len(active), dtype=torch.bool, device=device)
+        iteration = 0
         while len(active) > 0:
             origin = origins[active]
             direction = directions[active]
@@ -214,35 +234,43 @@ class HeightField:
             # Clear of the block if no part of the ray is below its top minus the
             # clearance.
             is_skipped = lowest >= maxima[block] - self.clearance
-            is_finest = (~is_skipped) & (levels == 0) & ~is_outside
-            # A flat column below the ray's lowest point blocks it outright.
-            is_hit = (
-                is_finest.clone() if not is_bilinear else torch.zeros_like(is_finest)
-            )
-            if is_bilinear and bool(torch.any(is_finest)):
-                finest = torch.nonzero(is_finest).reshape(-1)
-                is_hit[finest] = self._crosses(
+            is_finest = (~is_skipped) & (levels == 0) & ~is_outside & ~is_done
+            if is_bilinear:
+                crosses = self._crosses(
                     heights,
-                    finest_column[finest],
-                    finest_row[finest],
-                    u[finest],
-                    v[finest],
-                    direction[finest],
-                    slope[finest],
-                    entry_height[finest],
-                    exits[finest] - distances[finest],
+                    finest_column.clamp(0, columns - 1),
+                    finest_row.clamp(0, rows - 1),
+                    u,
+                    v,
+                    direction,
+                    slope,
+                    entry_height,
+                    exits - distances,
                 )
-            is_advanced = (is_skipped | is_finest) & ~is_hit
-            is_done = is_outside | is_hit | (is_advanced & (exits >= end))
-            is_occluded[active[is_hit & ~is_outside]] = True
+                hits = is_finest & crosses
+            else:
+                # A flat column below the ray's lowest point blocks it outright.
+                hits = is_finest
+            is_advanced = (is_skipped | is_finest) & ~hits & ~is_done
+            finished = is_outside | hits | (is_advanced & (exits >= end))
+            is_hit = is_hit | (hits & ~is_done)
+            is_done = is_done | finished
             distances = torch.where(is_advanced, exits, distances)
             levels = torch.where(
-                is_advanced,
-                torch.clamp(levels + 1, max=top),
-                torch.clamp(levels - 1, min=0),
+                is_done,
+                levels,
+                torch.where(
+                    is_advanced,
+                    torch.clamp(levels + 1, max=top),
+                    torch.clamp(levels - 1, min=0),
+                ),
             )
-            keep = ~is_done
-            active, distances, levels = active[keep], distances[keep], levels[keep]
+            iteration += 1
+            if iteration % _COMPACTION_PERIOD == 0:
+                is_occluded[active[is_hit]] = True
+                keep = ~is_done
+                active, distances, levels = active[keep], distances[keep], levels[keep]
+                is_done, is_hit = is_done[keep], is_hit[keep]
         return np.asarray(~is_occluded.cpu().numpy(), dtype=np.bool_)
 
     @staticmethod
@@ -306,3 +334,7 @@ class HeightField:
         )
         highest = torch.maximum(torch.maximum(q0, at_end), at_vertex)
         return highest > self.clearance
+
+
+_COMPACTION_PERIOD = 8
+"""Iterations between compactions of the rays still marching."""
