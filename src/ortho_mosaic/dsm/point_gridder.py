@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from array_type import Float64Array
+from array_type import Float64Array, Int64Array
 
 from ..raster.raster import Raster
 from ..raster.raster_grid import RasterGrid
@@ -15,9 +15,11 @@ class PointGridder:
     """
     Elevation raster of a point cloud: a statistic of the heights in every cell.
 
-    Points are grouped by the cell they fall in with one sort, so every statistic
-    is exact and costs O(N log N). Cells with fewer points than the minimum count
-    stay invalid; points outside the grid are ignored.
+    Every statistic is exact. The mean, minimum and maximum accumulate in one
+    pass, O(N); the median sorts the points by height, then stably by cell, so
+    the heights of every cell form one sorted run, with one sort of a combined
+    integer key. Cells with fewer points than
+    the minimum count stay invalid; points outside the grid are ignored.
 
     Parameters
     ----------
@@ -76,32 +78,47 @@ class PointGridder:
             cells[:, 1][inside] * grid.width + cells[:, 0][inside], dtype=np.int64
         )
         heights = np.asarray(points[:, 2][inside], dtype=np.float64)
-        # Sorted by cell, then height: each cell's heights are one sorted run.
-        order = np.lexsort((heights, index))
-        index, heights = index[order], heights[order]
-        is_start = np.ones(len(index), dtype=np.bool_)
-        is_start[1:] = np.not_equal(index[1:], index[:-1])
-        starts = np.flatnonzero(is_start)
-        counts = np.diff(np.append(starts, len(index)))
-        cell_heights: Float64Array
+        counts = np.bincount(index, minlength=grid.cell_count)
+        values: Float64Array
         match self.statistic:
             case CellStatistic.MINIMUM:
-                cell_heights = heights[starts]
+                values = np.full(grid.cell_count, np.inf)
+                np.minimum.at(values, index, heights)
             case CellStatistic.MAXIMUM:
-                cell_heights = heights[starts + counts - 1]
+                values = np.full(grid.cell_count, -np.inf)
+                np.maximum.at(values, index, heights)
             case CellStatistic.MEAN:
-                cell_heights = (
-                    np.add.reduceat(heights, starts) / counts
-                    if len(starts)
-                    else heights
-                )
+                sums = np.bincount(index, weights=heights, minlength=grid.cell_count)
+                values = sums / np.maximum(counts, 1)
             case CellStatistic.MEDIAN:
-                low = heights[starts + (counts - 1) // 2]
-                high = heights[starts + counts // 2]
-                cell_heights = 0.5 * (low + high)
-        values = np.zeros(grid.cell_count, dtype=np.float64)
-        is_valid = np.zeros(grid.cell_count, dtype=np.bool_)
-        is_kept = counts >= self.min_count
-        values[index[starts[is_kept]]] = cell_heights[is_kept]
-        is_valid[index[starts[is_kept]]] = True
+                values = self._medians(index, heights, counts)
+        is_valid = counts >= self.min_count
+        values = np.where(is_valid, values, 0.0)
         return Raster(grid, values.reshape(grid.shape), is_valid.reshape(grid.shape))
+
+    @staticmethod
+    def _medians(
+        index: Int64Array, heights: Float64Array, counts: Int64Array
+    ) -> Float64Array:
+        """Return the median height of every cell, zero where none falls."""
+        count = len(heights)
+        if len(counts) * max(count, 1) < _KEY_LIMIT:
+            # One sort of the cell times N plus the height rank orders cells, then
+            # heights within each cell.
+            ranks = np.empty(count, dtype=np.int64)
+            ranks[np.argsort(heights)] = np.arange(count, dtype=np.int64)
+            sorted_heights = heights[np.argsort(index * count + ranks)]
+        else:
+            sorted_heights = heights[np.lexsort((heights, index))]
+        cells = np.flatnonzero(counts)
+        cell_counts = counts[cells]
+        starts = np.cumsum(cell_counts) - cell_counts
+        low = sorted_heights[starts + (cell_counts - 1) // 2]
+        high = sorted_heights[starts + cell_counts // 2]
+        values = np.zeros(len(counts), dtype=np.float64)
+        values[cells] = 0.5 * (low + high)
+        return values
+
+
+_KEY_LIMIT = 1 << 63
+"""Bound of the combined cell and rank keys, which are 64-bit integers."""
