@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from array_type import BoolArray, Float32Array, Float64Array, Int64Array
@@ -42,6 +42,7 @@ class OrthoCandidates:
     colors: Float32Array
     node_count: int
     view_count: int
+    _keys: Int64Array = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate and sort the entries."""
@@ -58,17 +59,30 @@ class OrthoCandidates:
         if not np.all(np.logical_and(np.isfinite(scores), scores > 0.0)):
             raise ValueError("Invalid candidates: positive finite scores.")
         keys = views * self.node_count + nodes
-        order = np.argsort(keys, kind="stable")
-        if np.any(np.equal(np.diff(keys[order]), 0)):
+        steps = np.diff(keys)
+        if not np.all(steps > 0):
+            # Entries already in order, as most producers give them, skip the sort.
+            order = np.argsort(keys, kind="stable")
+            nodes, views, scores, colors = (
+                nodes[order],
+                views[order],
+                scores[order],
+                colors[order],
+            )
+            keys = keys[order]
+            steps = np.diff(keys)
+        if np.any(np.equal(steps, 0)):
             raise ValueError("Invalid candidates: a node sees each view once.")
+        keys.setflags(write=False)
         for name, array in (
-            ("nodes", nodes[order]),
-            ("views", views[order]),
-            ("scores", scores[order]),
-            ("colors", colors[order]),
+            ("nodes", nodes),
+            ("views", views),
+            ("scores", scores),
+            ("colors", colors),
         ):
             array.setflags(write=False)
             object.__setattr__(self, name, array)
+        object.__setattr__(self, "_keys", keys)
 
     def find(
         self, nodes: Int64Array, views: Int64Array
@@ -89,13 +103,29 @@ class OrthoCandidates:
             Entry of every pair, (P,), meaningful where the pair has one, and
             whether it has one, (P,).
         """
-        keys = self.views * self.node_count + self.nodes
+        keys = self._keys
         queries = views * self.node_count + nodes
         entries = np.minimum(np.searchsorted(keys, queries), max(len(keys) - 1, 0))
         if len(keys) == 0:
             return entries, np.zeros(len(queries), dtype=np.bool_)
         is_found = np.logical_and(np.equal(keys[entries], queries), views >= 0)
         return entries, is_found
+
+    def with_colors(self, colors: Float32Array) -> OrthoCandidates:
+        """
+        Return the candidates with other colors, in the same order.
+
+        Parameters
+        ----------
+        colors : Float32Array
+            RGB color of every entry, (K, 3), in the order of the entries.
+
+        Returns
+        -------
+        OrthoCandidates
+            The same entries with the new colors.
+        """
+        return replace(self, colors=colors)
 
     def relative_costs(self) -> Float64Array:
         """

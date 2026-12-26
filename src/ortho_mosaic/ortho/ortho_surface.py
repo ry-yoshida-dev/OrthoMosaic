@@ -21,17 +21,13 @@ class OrthoSurface:
     surface : Raster
         Surface heights, single band.
     heights : Float64Array
-        The heights as 64-bit floats, (H, W).
-    gradient : Float64Array
-        Height gradient along map x and y of every cell, (H * W, 2), by central
-        differences, with invalid cells at the lowest height.
+        The heights as 64-bit floats, (H, W), invalid cells at the lowest height.
     field : HeightField
         Lines of sight over the surface.
     """
 
     surface: Raster
     heights: Float64Array
-    gradient: Float64Array
     field: HeightField
 
     @classmethod
@@ -77,17 +73,7 @@ class OrthoSurface:
             surface, interpolation, clearance, device, chunk_size
         )
         filled = np.where(surface.is_valid, heights, np.min(heights[surface.is_valid]))
-        cell = surface.grid.cell_size
-        along_rows = np.zeros_like(filled)
-        along_columns = np.zeros_like(filled)
-        if min(filled.shape) >= 2:
-            # Odd reflection extrapolates linearly: one-sided differences at borders.
-            padded = np.pad(filled, 1, mode="reflect", reflect_type="odd")
-            along_rows = 0.5 * (padded[2:, 1:-1] - padded[:-2, 1:-1])
-            along_columns = 0.5 * (padded[1:-1, 2:] - padded[1:-1, :-2])
-        # Rows run south, so the northward slope is minus the slope down the rows.
-        gradient = np.stack([along_columns / cell, -along_rows / cell], axis=2)
-        return cls(surface, heights, gradient.reshape(-1, 2), height_field)
+        return cls(surface, filled, height_field)
 
     @property
     def height(self) -> int:
@@ -129,5 +115,54 @@ class OrthoSurface:
         )
 
     def slopes(self, cells: Int64Array) -> Float64Array:
-        """Return the height gradient along map x and y at flat cell indices, (P, 2)."""
-        return self.gradient[cells]
+        """
+        Return the height gradient along map x and y at flat cell indices, (P, 2).
+
+        Central differences inside the grid and one-sided ones on its border, as
+        numpy.gradient takes them, computed only at the cells asked for.
+        """
+        flat = self.heights.reshape(-1)
+        rows, columns = np.divmod(cells, self.width)
+        cell = self.cell_size
+        result = np.zeros((len(cells), 2), dtype=np.float64)
+        for axis, (index, count) in enumerate(
+            ((columns, self.width), (rows, self.height))
+        ):
+            before = np.maximum(index - 1, 0)
+            after = np.minimum(index + 1, count - 1)
+            stride = 1 if axis == 0 else self.width
+            rise = (
+                flat[cells + (after - index) * stride]
+                - flat[cells + (before - index) * stride]
+            )
+            run = np.maximum(after - before, 1) * cell
+            result[:, axis] = rise / run
+        # Rows run south, so the northward slope is minus the slope down the rows.
+        result[:, 1] *= -1.0
+        return result
+
+    def cell_range(
+        self, lower: Float64Array, upper: Float64Array
+    ) -> tuple[slice[int, int, None], slice[int, int, None]]:
+        """
+        Return the rows and columns of the cells whose centers may lie in a box.
+
+        Parameters
+        ----------
+        lower : Float64Array
+            Smallest map x and y of the box, (2,).
+        upper : Float64Array
+            Largest map x and y of the box, (2,).
+
+        Returns
+        -------
+        tuple[slice, slice]
+            Row and column slices, one cell wider than the box on every side.
+        """
+        corners = self.surface.grid.to_cells(np.stack([lower, upper]))
+        first = np.floor(np.min(corners, axis=0)).astype(np.int64) - 1
+        last = np.ceil(np.max(corners, axis=0)).astype(np.int64) + 1
+        return (
+            slice(max(first.item(1), 0), min(last.item(1), self.height)),
+            slice(max(first.item(0), 0), min(last.item(0), self.width)),
+        )

@@ -10,7 +10,7 @@ True orthomosaics: photographs projected onto a surface model, each cell from a 
 |---|---|
 | [true_ortho_generator.py](true_ortho_generator.py) | `TrueOrthoGenerator`: candidates, gains, labels, occlusion-checked cells and blending |
 | [true_ortho.py](true_ortho.py) | `TrueOrtho`: the image, the view of every cell and the gains |
-| [ortho_view.py](ortho_view.py) | `OrthoView`: a photograph with its calibrated camera |
+| [ortho_view.py](ortho_view.py) | `OrthoView`: a photograph with its calibrated camera and its ground footprint |
 | [ortho_surface.py](ortho_surface.py) | `OrthoSurface`: heights, slopes and lines of sight of the surface model |
 | [height_field.py](height_field.py) | `HeightField`: exact lines of sight over a surface, by max-mipmap ray marching |
 | [surface_interpolation.py](surface_interpolation.py) | `SurfaceInterpolation`: flat cell columns or bilinear patches |

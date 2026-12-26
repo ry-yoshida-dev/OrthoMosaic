@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 from array_type import BoolArray, Float32Array, Float64Array, Int64Array
 from camera_parameter import CameraModel
 from rotation import SingleRotation
-from scipy.ndimage import maximum_filter
+from scipy.ndimage import find_objects, label, maximum_filter
 
 from ..device import Device
 from ..raster.raster import Raster
@@ -45,8 +45,13 @@ class TrueOrthoGenerator:
        where the views agree.
     4. Every cell takes the view of its node if that view sees it; otherwise, at
        occlusion borders finer than the label grid, the best view that does.
-    5. Every view's colors over its cells and the blender's margin, with its gain,
-       are blended into the image.
+    5. The sharp composite takes every cell's color from its view, with its gain;
+       layers of every view over groups of its cells and the blender's margin,
+       made one at a time, are blended into the image.
+
+    Every view works only on the cells of its footprint, the map box its image
+    covers between the lowest and highest surface heights, and every stage traces
+    its lines of sight in large batches.
 
     Parameters
     ----------
@@ -123,48 +128,80 @@ class TrueOrthoGenerator:
         scene = OrthoSurface.of(
             surface, self.interpolation, self.clearance, self.device, self.chunk_size
         )
-        candidates = self._candidates(scene, views)
+        boxes = self._footprints(scene, views)
+        candidates = self._candidates(scene, views, boxes)
         gains = self.compensator.gains(candidates)
-        candidates = OrthoCandidates(
-            candidates.nodes,
-            candidates.views,
-            candidates.scores,
-            candidates.colors * gains[candidates.views].astype(np.float32),
-            candidates.node_count,
-            candidates.view_count,
+        candidates = candidates.with_colors(
+            candidates.colors * gains[candidates.views].astype(np.float32)
         )
         node_rows, node_columns = scene.node_axes(self.label_stride)
         node_labels = self.labeler.label(
             candidates, (len(node_rows), len(node_columns))
         )
-        labels = self._cell_labels(scene, views, node_labels, len(node_columns))
-        layers = [
-            self._layer(scene, views[view], view, labels, gains[view, :])
-            for view in self._present(labels)
-        ]
-        colors = self.blender.blend(labels, layers)
+        labels = self._cell_labels(scene, views, boxes, node_labels, len(node_columns))
+        flat = labels.reshape(-1)
+        order, starts = self._grouped(flat, len(views))
+        sharp = np.zeros((scene.height * scene.width, 3), dtype=np.float32)
+        for index, view in enumerate(views):
+            cells = order[starts.item(index + 1) : starts.item(index + 2)]
+            pixels, _ = view.observe(scene.points(cells))
+            colors = ImageSampler(view.image).sample(pixels)
+            sharp[cells] = colors * gains[index, :].astype(np.float32)
+        sharp_image = sharp.reshape(scene.height, scene.width, 3)
+        layers = self._layers(scene, views, order, starts, gains, sharp_image)
+        colors = self.blender.blend(labels, sharp_image, layers)
         is_valid = labels >= 0
         colors[~is_valid] = 0.0
         return TrueOrtho(
             image=Raster(surface.grid, colors, is_valid), labels=labels, gains=gains
         )
 
+    @staticmethod
+    def _footprints[M: CameraModel, S: SingleRotation](
+        scene: OrthoSurface, views: Sequence[OrthoView[M, S]]
+    ) -> list[tuple[slice[int, int, None], slice[int, int, None]]]:
+        """Return the rows and columns every view may see, all of them if unbounded."""
+        heights = scene.heights
+        lowest = float(np.min(heights))
+        highest = float(np.max(heights))
+        everything = (slice(0, scene.height), slice(0, scene.width))
+        boxes: list[tuple[slice[int, int, None], slice[int, int, None]]] = []
+        for view in views:
+            box = view.footprint(lowest, highest)
+            boxes.append(everything if box is None else scene.cell_range(*box))
+        return boxes
+
     def _candidates[M: CameraModel, S: SingleRotation](
-        self, scene: OrthoSurface, views: Sequence[OrthoView[M, S]]
+        self,
+        scene: OrthoSurface,
+        views: Sequence[OrthoView[M, S]],
+        boxes: list[tuple[slice[int, int, None], slice[int, int, None]]],
     ) -> OrthoCandidates:
         """Return the views that see every node, with their scores and colors."""
         node_rows, node_columns = scene.node_axes(self.label_stride)
-        rows = np.repeat(node_rows, len(node_columns))
-        columns = np.tile(node_columns, len(node_rows))
-        cells = rows * scene.width + columns
-        nodes = np.flatnonzero(scene.is_valid.reshape(-1)[cells])
-        cells = cells[nodes]
+        is_valid = scene.is_valid.reshape(-1)
         found_nodes: list[Int64Array] = []
         found_views: list[Int64Array] = []
         found_scores: list[Float64Array] = []
         found_colors: list[Float32Array] = []
         scorer = ViewScorer(self.data_term)
-        for index, view in enumerate(views):
+        for index, (view, (rows, columns)) in enumerate(zip(views, boxes, strict=True)):
+            # The nodes inside the footprint form a block of the label grid.
+            row_ends = np.searchsorted(node_rows, [rows.start, rows.stop])
+            column_ends = np.searchsorted(node_columns, [columns.start, columns.stop])
+            block_rows = np.arange(row_ends.item(0), row_ends.item(1), dtype=np.int64)
+            block_columns = np.arange(
+                column_ends.item(0), column_ends.item(1), dtype=np.int64
+            )
+            nodes = (block_rows[:, None] * len(node_columns) + block_columns).reshape(
+                -1
+            )
+            cells = (
+                node_rows[block_rows][:, None] * scene.width
+                + node_columns[block_columns]
+            ).reshape(-1)
+            is_kept = is_valid[cells]
+            nodes, cells = nodes[is_kept], cells[is_kept]
             points = scene.points(cells)
             pixels, is_seen = view.observe(points)
             scores = scorer.scores(
@@ -190,6 +227,7 @@ class TrueOrthoGenerator:
         self,
         scene: OrthoSurface,
         views: Sequence[OrthoView[M, S]],
+        boxes: list[tuple[slice[int, int, None], slice[int, int, None]]],
         node_labels: Int64Array,
         node_column_count: int,
     ) -> Int64Array:
@@ -199,30 +237,50 @@ class TrueOrthoGenerator:
         columns = np.arange(scene.width, dtype=np.int64) // stride
         nodes = rows[:, None] * node_column_count + columns[None, :]
         labels = np.where(scene.is_valid, node_labels[nodes], -1).reshape(-1)
-        for view in self._present(labels):
-            cells = np.flatnonzero(np.equal(labels, view))
-            is_seen = self._sees(scene, views[view], cells)
-            labels[cells[~is_seen]] = -1
+        order, starts = self._grouped(labels, len(views))
+        for index, view in enumerate(views):
+            cells = order[starts.item(index + 1) : starts.item(index + 2)]
+            if len(cells) > 0:
+                labels[cells[~self._sees(scene, view, cells)]] = -1
         pending = np.flatnonzero(np.logical_and(labels < 0, scene.is_valid.reshape(-1)))
         if len(pending) > 0:
-            labels[pending] = self._best_visible(scene, views, pending)
+            labels[pending] = self._best_visible(scene, views, boxes, pending)
         return labels.reshape(scene.height, scene.width)
 
     def _best_visible[M: CameraModel, S: SingleRotation](
-        self, scene: OrthoSurface, views: Sequence[OrthoView[M, S]], cells: Int64Array
+        self,
+        scene: OrthoSurface,
+        views: Sequence[OrthoView[M, S]],
+        boxes: list[tuple[slice[int, int, None], slice[int, int, None]]],
+        cells: Int64Array,
     ) -> Int64Array:
         """Return the view of highest score that sees each cell, -1 for none."""
         scorer = ViewScorer(self.data_term)
         points = scene.points(cells)
-        slopes = scene.slopes(cells)
+        cell_rows = cells // scene.width
+        cell_columns = cells % scene.width
         entries: list[Int64Array] = []
         entry_views: list[Int64Array] = []
         entry_scores: list[Float64Array] = []
-        for index, view in enumerate(views):
-            pixels, is_seen = view.observe(points)
-            scores = scorer.scores(view, points, slopes, pixels, scene.cell_size)
+        for index, (view, (rows, columns)) in enumerate(zip(views, boxes, strict=True)):
+            inside = np.flatnonzero(
+                np.logical_and(
+                    np.logical_and(cell_rows >= rows.start, cell_rows < rows.stop),
+                    np.logical_and(
+                        cell_columns >= columns.start, cell_columns < columns.stop
+                    ),
+                )
+            )
+            pixels, is_seen = view.observe(points[inside])
+            scores = scorer.scores(
+                view,
+                points[inside],
+                scene.slopes(cells[inside]),
+                pixels,
+                scene.cell_size,
+            )
             keep = np.flatnonzero(np.logical_and(is_seen, scores > 0.0))
-            entries.append(keep)
+            entries.append(inside[keep])
             entry_views.append(np.full(len(keep), index, dtype=np.int64))
             entry_scores.append(scores[keep])
         owners = np.concatenate([np.zeros(0, dtype=np.int64), *entries])
@@ -235,67 +293,107 @@ class TrueOrthoGenerator:
         is_first[1:] = np.not_equal(owners[1:], owners[:-1])
         positions = np.arange(len(owners), dtype=np.int64)
         ranks = positions - np.maximum.accumulate(np.where(is_first, positions, 0))
+        centers = np.stack([view.camera_center for view in views]) if views else None
         result = np.full(len(cells), -1, dtype=np.int64)
         for rank in range(int(np.max(ranks, initial=-1)) + 1):
             tried = np.flatnonzero(
                 np.logical_and(np.equal(ranks, rank), result[owners] < 0)
             )
-            if len(tried) == 0:
+            if len(tried) == 0 or centers is None:
                 break
-            for chosen in self._present(owner_views[tried]):
-                group = tried[np.equal(owner_views[tried], chosen)]
-                visible = scene.field.is_visible(
-                    points[owners[group]], views[chosen].camera_center
-                )
-                result[owners[group[visible]]] = chosen
+            # One batch for every view of this round.
+            visible = scene.field.is_visible(
+                points[owners[tried]], centers[owner_views[tried]]
+            )
+            result[owners[tried[visible]]] = owner_views[tried[visible]]
         return result
 
-    def _layer[M: CameraModel, S: SingleRotation](
+    def _layers[M: CameraModel, S: SingleRotation](
         self,
         scene: OrthoSurface,
-        view: OrthoView[M, S],
-        index: int,
-        labels: Int64Array,
+        views: Sequence[OrthoView[M, S]],
+        order: Int64Array,
+        starts: Int64Array,
         gains: Float64Array,
-    ) -> ViewLayer:
-        """Return a view's colors over its cells and the blender's margin."""
+        sharp: Float32Array,
+    ) -> Iterator[ViewLayer]:
+        """
+        Yield the layers of every view, one group of its cells at a time.
+
+        A view's cells dilated by the blender's margin split into connected
+        regions, each a layer with its own window; the view's lines of sight over
+        all its regions are traced in one batch.
+        """
         margin, alignment = self.blender.margin, self.blender.alignment
-        # Rows of nonzero come sorted; columns do not.
-        own_rows, own_columns = np.nonzero(np.equal(labels, index))
-        first_column = own_columns.item(np.argmin(own_columns))
-        last_column = own_columns.item(np.argmax(own_columns))
-        top = max(own_rows.item(0) - margin, 0) // alignment * alignment
-        left = max(first_column - margin, 0) // alignment * alignment
-        bottom = min(own_rows.item(-1) + margin + 1, scene.height)
-        right = min(last_column + margin + 1, scene.width)
-        window = (slice(top, bottom), slice(left, right))
-        is_own = np.equal(labels[window], index)
-        region = (
-            maximum_filter(is_own, size=2 * margin + 1, mode="constant")
-            if margin > 0
-            else is_own
-        )
-        region = np.logical_and(region, scene.is_valid[window])
-        rows, columns = np.nonzero(region)
-        cells = (rows + top) * scene.width + columns + left
-        is_seen = np.equal(labels.reshape(-1)[cells], index)
-        others = np.flatnonzero(~is_seen)
-        is_seen[others] = self._sees(scene, view, cells[others])
-        pixels, _ = view.observe(scene.points(cells[is_seen]))
-        shape = (bottom - top, right - left)
-        colors = np.zeros((*shape, 3), dtype=np.float32)
-        seen = np.zeros(shape, dtype=np.bool_)
-        colors[rows[is_seen], columns[is_seen]] = ImageSampler(view.image).sample(
-            pixels
-        ) * gains.astype(np.float32)
-        seen[rows[is_seen], columns[is_seen]] = True
-        return ViewLayer(index, top, left, colors, seen)
+        for index, view in enumerate(views):
+            cells = order[starts.item(index + 1) : starts.item(index + 2)]
+            if len(cells) == 0:
+                continue
+            own_rows = cells // scene.width
+            own_columns = cells % scene.width
+            first_column = own_columns.item(np.argmin(own_columns))
+            last_column = own_columns.item(np.argmax(own_columns))
+            top = max(own_rows.item(np.argmin(own_rows)) - margin, 0)
+            top = top // alignment * alignment
+            left = max(first_column - margin, 0) // alignment * alignment
+            bottom = min(own_rows.item(np.argmax(own_rows)) + margin + 1, scene.height)
+            right = min(last_column + margin + 1, scene.width)
+            window = (slice(top, bottom), slice(left, right))
+            shape = (bottom - top, right - left)
+            is_own = np.zeros(shape, dtype=np.bool_)
+            is_own[own_rows - top, own_columns - left] = True
+            region = (
+                maximum_filter(is_own, size=2 * margin + 1, mode="constant")
+                if margin > 0
+                else is_own
+            )
+            region = np.logical_and(region, scene.is_valid[window])
+            others = np.logical_and(region, ~is_own)
+            other_rows, other_columns = np.nonzero(others)
+            other_cells = (other_rows + top) * scene.width + other_columns + left
+            is_seen = is_own.copy()
+            colors = np.where(is_own[:, :, None], sharp[window], np.float32(0.0))
+            sees = self._sees(scene, view, other_cells)
+            seen_rows, seen_columns = other_rows[sees], other_columns[sees]
+            is_seen[seen_rows, seen_columns] = True
+            pixels, _ = view.observe(scene.points(other_cells[sees]))
+            colors[seen_rows, seen_columns] = ImageSampler(view.image).sample(
+                pixels
+            ) * gains[index, :].astype(np.float32)
+            regions, _ = label(region)
+            regions = np.asarray(regions, dtype=np.int64)
+            for number, found in enumerate(find_objects(regions), start=1):
+                if found is None:
+                    continue
+                row_slice, column_slice = found
+                first_row = int(row_slice.start) // alignment * alignment
+                first_col = int(column_slice.start) // alignment * alignment
+                part = (
+                    slice(first_row, int(row_slice.stop)),
+                    slice(first_col, int(column_slice.stop)),
+                )
+                is_member = np.equal(regions[part], number)
+                yield ViewLayer(
+                    index,
+                    top + first_row,
+                    left + first_col,
+                    colors[part],
+                    np.logical_and(is_seen[part], is_member),
+                    np.logical_and(is_own[part], is_member),
+                )
 
     @staticmethod
-    def _present(labels: Int64Array) -> list[int]:
-        """Return the distinct views among labels, without -1, in increasing order."""
-        present = np.unique(labels[labels >= 0])
-        return [int(present.item(index)) for index in range(len(present))]
+    def _grouped(labels: Int64Array, view_count: int) -> tuple[Int64Array, Int64Array]:
+        """
+        Return flat cells grouped by view, and where every group starts.
+
+        Group 0 holds the cells without a view, group v + 1 those of view v; the
+        cells of view v are order[starts[v + 1] : starts[v + 2]].
+        """
+        order = np.argsort(labels, kind="stable").astype(np.int64)
+        counts = np.bincount(labels + 1, minlength=view_count + 1)
+        starts = np.concatenate([np.zeros(1, dtype=np.int64), np.cumsum(counts)])
+        return order, starts
 
     @staticmethod
     def _sees[M: CameraModel, S: SingleRotation](

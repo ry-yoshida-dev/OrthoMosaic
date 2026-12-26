@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import override
 
@@ -60,7 +60,9 @@ class MultibandBlender(Blender):
         return 1 << self.level_count
 
     @override
-    def blend(self, labels: Int64Array, layers: Sequence[ViewLayer]) -> Float32Array:
+    def blend(
+        self, labels: Int64Array, sharp: Float32Array, layers: Iterable[ViewLayer]
+    ) -> Float32Array:
         """
         Return the multiband composite.
 
@@ -73,16 +75,11 @@ class MultibandBlender(Blender):
             shape = (-(-height >> level), -(-width >> level))
             totals.append(np.zeros((*shape, 3), dtype=np.float32))
             weights.append(np.zeros(shape, dtype=np.float32))
-        sharp = np.zeros((height, width, 3), dtype=np.float32)
+        filled = self._filled(sharp, labels >= 0)
         for layer in layers:
             window = layer.window
-            is_own = np.equal(labels[window], layer.view)
-            sharp[window][is_own] = layer.colors[is_own]
-        sharp = self._filled(sharp, labels >= 0)
-        for layer in layers:
-            window = layer.window
-            own = np.equal(labels[window], layer.view).astype(np.float32)
-            colors = np.where(layer.is_seen[:, :, None], layer.colors, sharp[window])
+            own = layer.is_own.astype(np.float32)
+            colors = np.where(layer.is_seen[:, :, None], layer.colors, filled[window])
             for level, (band, weight) in enumerate(
                 zip(self._laplacian(colors), self._gaussian(own), strict=True)
             ):

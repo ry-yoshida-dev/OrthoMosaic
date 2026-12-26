@@ -354,11 +354,13 @@ def test_blenders_keep_agreeing_views(blending: Blending) -> None:
         bottom = min(int(rows.max()) + margin + 1, height)
         right = min(int(columns.max()) + margin + 1, width)
         is_seen = rng.uniform(size=(bottom - top, right - left)) < 0.7
-        is_seen = np.logical_or(is_seen, np.equal(labels[top:bottom, left:right], view))
+        is_own = np.equal(labels[top:bottom, left:right], view)
+        is_seen = np.logical_or(is_seen, is_own)
         layers.append(
-            ViewLayer(view, top, left, image[top:bottom, left:right], is_seen)
+            ViewLayer(view, top, left, image[top:bottom, left:right], is_seen, is_own)
         )
-    result = blender.blend(labels, layers)
+    sharp = np.where((labels >= 0)[:, :, None], image, np.float32(0.0))
+    result = blender.blend(labels, sharp, iter(layers))
     is_labeled = labels >= 0
     np.testing.assert_allclose(result[is_labeled], image[is_labeled], atol=2e-3)
 
@@ -369,14 +371,19 @@ def test_multiband_blending_hides_an_exposure_step() -> None:
     labels[:, 64:] = 1
     flat = np.full((height, width, 3), 0.5, dtype=np.float32)
     seen = np.ones((height, width), np.bool_)
-    layers = [ViewLayer(0, 0, 0, flat, seen), ViewLayer(1, 0, 0, flat * 1.2, seen)]
+    is_left = np.equal(labels, 0)
+    layers = [
+        ViewLayer(0, 0, 0, flat, seen, is_left),
+        ViewLayer(1, 0, 0, flat * 1.2, seen, ~is_left),
+    ]
+    sharp = np.where(is_left[:, :, None], flat, flat * 1.2)
 
     def largest_step(image: Float32Array) -> float:
         steps = np.abs(np.diff(image, axis=1))
         return steps.astype(np.float64).item(np.argmax(steps))
 
     steps = {
-        type(blender).__name__: largest_step(blender.blend(labels, layers))
+        type(blender).__name__: largest_step(blender.blend(labels, sharp, layers))
         for blender in (MultibandBlender(), FeatherBlender(), NoBlending())
     }
     assert steps["NoBlending"] == pytest.approx(0.1, abs=1e-6)

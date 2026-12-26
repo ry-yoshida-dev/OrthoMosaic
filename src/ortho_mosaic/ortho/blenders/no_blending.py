@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import override
 
-import numpy as np
 from array_type import Float32Array, Int64Array
 
 from ..blender import Blender
@@ -28,15 +27,12 @@ class NoBlending(Blender):
         return 1
 
     @override
-    def blend(self, labels: Int64Array, layers: Sequence[ViewLayer]) -> Float32Array:
+    def blend(
+        self, labels: Int64Array, sharp: Float32Array, layers: Iterable[ViewLayer]
+    ) -> Float32Array:
         """
-        Return the color of every cell's view.
+        Return the sharp composite, without reading the layers.
 
         See :meth:`Blender.blend`.
         """
-        result = np.zeros((len(labels), np.size(labels, 1), 3), dtype=np.float32)
-        for layer in layers:
-            window = layer.window
-            is_own = np.equal(labels[window], layer.view)
-            result[window][is_own] = layer.colors[is_own]
-        return result
+        return sharp.copy()

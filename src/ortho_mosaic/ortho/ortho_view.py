@@ -108,3 +108,53 @@ class OrthoView[M: CameraModel, S: SingleRotation]:
             np.logical_and(pixels[:, 1] >= 0.0, pixels[:, 1] <= self.height),
         )
         return pixels, np.logical_and(is_valid, is_inside)
+
+    def footprint(
+        self, lowest: float, highest: float, samples: int = 32
+    ) -> tuple[Float64Array, Float64Array] | None:
+        """
+        Return the map box the image covers between two heights.
+
+        The rays through samples of the image border meet the planes at the two
+        heights; their box bounds every point between them that projects into
+        the image, up to the bending of the border between samples.
+
+        Parameters
+        ----------
+        lowest : float
+            Lowest height of the surface.
+        highest : float
+            Highest height of the surface.
+        samples : int, default 32
+            Samples along every edge of the image.
+
+        Returns
+        -------
+        tuple[Float64Array, Float64Array] | None
+            Smallest and largest map x and y, (2,) each, or None if a border ray
+            is invalid or does not descend to both heights from the camera, as
+            when the image holds the horizon.
+        """
+        along_x = np.linspace(0.0, self.width, samples)
+        along_y = np.linspace(0.0, self.height, samples)
+        pixels = np.concatenate(
+            [
+                np.stack([along_x, np.zeros(samples)], axis=1),
+                np.stack([along_x, np.full(samples, float(self.height))], axis=1),
+                np.stack([np.zeros(samples), along_y], axis=1),
+                np.stack([np.full(samples, float(self.width)), along_y], axis=1),
+            ]
+        )
+        offset = self.camera.intrinsic.pixel_origin.corner_offset
+        rays = self.camera.unproject(pixels + offset)
+        directions = np.asarray(rays.directions, dtype=np.float64).reshape(-1, 3)
+        is_valid = np.asarray(rays.is_valid, dtype=np.bool_).reshape(-1)
+        center = self.camera_center
+        drops = np.array([lowest, highest]) - center.item(2)
+        descents = directions[:, 2]
+        if not (np.all(is_valid) and np.all(descents < 0.0) and np.all(drops < 0.0)):
+            return None
+        reach = drops[None, :] / descents[:, None]
+        hits = center[None, None, :2] + reach[:, :, None] * directions[:, None, :2]
+        flat = hits.reshape(-1, 2)
+        return np.min(flat, axis=0), np.max(flat, axis=0)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import override
 
@@ -53,7 +53,9 @@ class FeatherBlender(Blender):
         return 1
 
     @override
-    def blend(self, labels: Int64Array, layers: Sequence[ViewLayer]) -> Float32Array:
+    def blend(
+        self, labels: Int64Array, sharp: Float32Array, layers: Iterable[ViewLayer]
+    ) -> Float32Array:
         """
         Return the weighted average of the views.
 
@@ -64,11 +66,12 @@ class FeatherBlender(Blender):
         weights = np.zeros((height, width), dtype=np.float32)
         for layer in layers:
             window = layer.window
-            is_own = np.equal(labels[window], layer.view).astype(np.float32)
+            is_own = layer.is_own.astype(np.float32)
             weight = gaussian_filter(is_own, self.width, mode="constant", truncate=3.0)
             weight = np.where(layer.is_seen, weight, 0.0)
             total[window] += weight[:, :, None] * layer.colors
             weights[window] += weight
+        blended = total / np.maximum(weights, 1e-12)[:, :, None]
         return np.asarray(
-            total / np.maximum(weights, 1e-12)[:, :, None], dtype=np.float32
+            np.where(weights[:, :, None] > 0.0, blended, sharp), dtype=np.float32
         )

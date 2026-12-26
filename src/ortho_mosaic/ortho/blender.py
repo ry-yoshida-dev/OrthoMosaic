@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Iterable
 
 from array_type import Float32Array, Int64Array
 
@@ -36,7 +36,9 @@ class Blender(ABC):
         """
 
     @abstractmethod
-    def blend(self, labels: Int64Array, layers: Sequence[ViewLayer]) -> Float32Array:
+    def blend(
+        self, labels: Int64Array, sharp: Float32Array, layers: Iterable[ViewLayer]
+    ) -> Float32Array:
         """
         Return the composite image.
 
@@ -44,10 +46,14 @@ class Blender(ABC):
         ----------
         labels : Int64Array
             View of every cell, (H, W); -1 for none.
-        layers : Sequence[ViewLayer]
-            One layer for every view in the labels, covering its cells and the
-            margin around them within the grid, aligned. The layer of a view sees
-            every cell of that view.
+        sharp : Float32Array
+            RGB color of every cell from its own view, (H, W, 3); zero where no
+            view is labeled.
+        layers : Iterable[ViewLayer]
+            Layers whose own cells partition the labeled cells, each covering the
+            margin around its own cells within the grid, aligned; they may be
+            produced one at a time, and a blender that needs none may leave them
+            unread.
 
         Returns
         -------
