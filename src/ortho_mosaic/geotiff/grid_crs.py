@@ -6,7 +6,7 @@ from .crs_kind import CrsKind
 
 
 @dataclass(frozen=True)
-class GeoReference:
+class GridCrs:
     """
     Coordinate reference systems of a grid, by EPSG code.
 

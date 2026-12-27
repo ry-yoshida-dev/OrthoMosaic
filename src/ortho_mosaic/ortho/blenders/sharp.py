@@ -11,7 +11,7 @@ from ..view_layer import ViewLayer
 
 
 @dataclass(frozen=True)
-class NoBlending(Blender):
+class SharpBlender(Blender):
     """Every cell takes the color of its own view; seams stay sharp."""
 
     @property

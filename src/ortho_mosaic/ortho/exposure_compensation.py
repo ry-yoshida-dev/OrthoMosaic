@@ -4,7 +4,7 @@ from enum import StrEnum
 
 from .exposure_compensator import ExposureCompensator
 from .exposure_compensators.gain import GainCompensator
-from .exposure_compensators.no_compensation import NoCompensation
+from .exposure_compensators.identity import IdentityExposureCompensator
 
 
 class ExposureCompensation(StrEnum):
@@ -35,4 +35,4 @@ class ExposureCompensation(StrEnum):
             case ExposureCompensation.GAIN:
                 return GainCompensator()
             case ExposureCompensation.NONE:
-                return NoCompensation()
+                return IdentityExposureCompensator()

@@ -6,7 +6,7 @@ from ortho_mosaic import Device
 from ortho_mosaic.dsm import (
     CellStatistic,
     HoleFilling,
-    HoleSelection,
+    HoleSelector,
     LaplaceHoleFiller,
     MeshGridder,
     NearestHoleFiller,
@@ -98,11 +98,11 @@ def test_laplace_fills_planes_exactly() -> None:
     # The hole on the border is outside the survey and stays empty.
     assert not np.any(filled.is_valid[0, 30:35])
     assert np.all(filled.is_valid[5:12, 8:20])
-    everything = LaplaceHoleFiller(HoleSelection(is_border_filled=True)).fill(
+    everything = LaplaceHoleFiller(HoleSelector(is_border_filled=True)).fill(
         Raster(GRID, np.where(is_valid, values, 0.0), is_valid)
     )
     assert np.all(everything.is_valid)
-    limited = LaplaceHoleFiller(HoleSelection(max_area=10)).fill(
+    limited = LaplaceHoleFiller(HoleSelector(max_area=10)).fill(
         Raster(GRID, values, is_valid)
     )
     assert not np.any(limited.is_valid[5:12, 8:20])

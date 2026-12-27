@@ -46,7 +46,7 @@ Grid dense points into a DSM, fill its holes, and write it in JGD2011 plane rect
 import numpy as np
 
 from ortho_mosaic.dsm import HoleFilling, PointGridder
-from ortho_mosaic.geotiff import GeoReference, GeoTiffWriter
+from ortho_mosaic.geotiff import GeoTiffWriter, GridCrs
 from ortho_mosaic.raster import RasterGrid
 
 points = np.random.default_rng(0).uniform(
@@ -56,7 +56,7 @@ grid = RasterGrid.covering(
     np.min(points[:, :2], axis=0), np.max(points[:, :2], axis=0), 0.5
 )
 surface = HoleFilling.LAPLACE.build().fill(PointGridder().grid(points, grid))
-GeoTiffWriter().write("dsm.tif", surface, GeoReference(6677, vertical_epsg=6695))
+GeoTiffWriter().write("dsm.tif", surface, GridCrs(6677, vertical_epsg=6695))
 ```
 
 Classify the ground and model the terrain:
@@ -67,7 +67,7 @@ from ortho_mosaic.dtm import GroundFiltering, TerrainModeler
 
 lowest = PointGridder(CellStatistic.MINIMUM).grid(points, grid)
 terrain = TerrainModeler(GroundFiltering.SMRF.build()).model(lowest)
-GeoTiffWriter().write("dtm.tif", terrain, GeoReference(6677, vertical_epsg=6695))
+GeoTiffWriter().write("dtm.tif", terrain, GridCrs(6677, vertical_epsg=6695))
 ```
 
 Make a true orthomosaic of photographs over the DSM, here one nadir photograph, and write it with an alpha band:
@@ -109,6 +109,6 @@ camera = SingleCameraParameter(
 image = np.random.default_rng(1).integers(0, 256, (800, 1200, 3), dtype=np.uint8)
 ortho = TrueOrthoGenerator().generate(surface, [OrthoView(image, camera)])
 GeoTiffWriter().write(
-    "ortho.tif", ortho.to_uint8(), GeoReference(6677), NoDataEncoding.ALPHA
+    "ortho.tif", ortho.to_uint8(), GridCrs(6677), NoDataEncoding.ALPHA
 )
 ```

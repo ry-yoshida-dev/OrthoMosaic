@@ -10,4 +10,4 @@ Implementations of `Blender`.
 |---|---|
 | [multiband.py](multiband.py) | `MultibandBlender`: Laplacian pyramid blending |
 | [feather.py](feather.py) | `FeatherBlender`: a Gaussian cross-fade |
-| [no_blending.py](no_blending.py) | `NoBlending`: sharp seams |
+| [sharp.py](sharp.py) | `SharpBlender`: sharp seams |

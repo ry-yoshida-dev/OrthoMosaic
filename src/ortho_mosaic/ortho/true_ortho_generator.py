@@ -38,7 +38,7 @@ class TrueOrthoGenerator:
     footprints, and the ground they hide in one view comes from another.
 
     1. Every node of a label grid, one cell in every label stride along rows and
-       columns, finds the views that see it over the surface (:class:`HeightField`),
+       columns, finds the views that see it over the surface (:class:`SurfaceVisibilityTester`),
        their scores by the data term, and their colors.
     2. Exposure gains even out the views where they overlap.
     3. The labeler chooses a view at every node, by default with seams placed
@@ -208,7 +208,9 @@ class TrueOrthoGenerator:
                 view, points, scene.slopes(cells), pixels, scene.cell_size
             )
             keep = np.flatnonzero(np.logical_and(is_seen, scores > 0.0))
-            visible = scene.field.is_visible(points[keep], view.camera_center)
+            visible = scene.visibility_tester.is_visible(
+                points[keep], view.camera_center
+            )
             keep = keep[visible]
             found_nodes.append(nodes[keep])
             found_views.append(np.full(len(keep), index, dtype=np.int64))
@@ -302,7 +304,7 @@ class TrueOrthoGenerator:
             if len(tried) == 0 or centers is None:
                 break
             # One batch for every view of this round.
-            visible = scene.field.is_visible(
+            visible = scene.visibility_tester.is_visible(
                 points[owners[tried]], centers[owner_views[tried]]
             )
             result[owners[tried[visible]]] = owner_views[tried[visible]]
@@ -403,5 +405,7 @@ class TrueOrthoGenerator:
         points = scene.points(cells)
         _, is_seen = view.observe(points)
         inside = np.flatnonzero(is_seen)
-        is_seen[inside] = scene.field.is_visible(points[inside], view.camera_center)
+        is_seen[inside] = scene.visibility_tester.is_visible(
+            points[inside], view.camera_center
+        )
         return is_seen

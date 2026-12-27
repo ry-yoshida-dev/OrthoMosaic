@@ -13,9 +13,9 @@ from .surface_interpolation import SurfaceInterpolation
 
 
 @dataclass(frozen=True, eq=False)
-class HeightField:
+class SurfaceVisibilityTester:
     """
-    Line of sight over a surface model, by ray marching through a max-mipmap.
+    Test lines of sight over a surface model, by ray marching through a max-mipmap.
 
     A point on the surface sees an eye if the segment between them never passes
     below the surface by more than the clearance. Each ray walks the patches of the

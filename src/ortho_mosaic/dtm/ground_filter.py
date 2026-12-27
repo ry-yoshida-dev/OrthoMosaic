@@ -6,7 +6,7 @@ import numpy as np
 from array_type import BoolArray, Float64Array
 
 from ..dsm.hole_fillers.laplace import LaplaceHoleFiller
-from ..dsm.hole_selection import HoleSelection
+from ..dsm.hole_selector import HoleSelector
 from ..raster.raster import Raster
 
 
@@ -54,7 +54,7 @@ class GroundFilter(ABC):
         ValueError
             If the raster has more than one band.
         """
-        filled = LaplaceHoleFiller(HoleSelection(is_border_filled=True)).fill(surface)
+        filled = LaplaceHoleFiller(HoleSelector(is_border_filled=True)).fill(surface)
         return np.where(
             filled.is_valid, np.asarray(filled.values, dtype=np.float64), 0.0
         )

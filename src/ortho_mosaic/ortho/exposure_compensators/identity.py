@@ -11,7 +11,7 @@ from ..ortho_candidates import OrthoCandidates
 
 
 @dataclass(frozen=True)
-class NoCompensation(ExposureCompensator):
+class IdentityExposureCompensator(ExposureCompensator):
     """Every view keeps its colors."""
 
     @override

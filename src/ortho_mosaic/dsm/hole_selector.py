@@ -8,9 +8,9 @@ from scipy import ndimage
 
 
 @dataclass(frozen=True)
-class HoleSelection:
+class HoleSelector:
     """
-    Which holes of a raster to fill.
+    Select the holes of a raster to fill.
 
     A hole is a 4-connected region of invalid cells. Holes that touch the grid
     border usually lie outside the surveyed area rather than inside it, and holes

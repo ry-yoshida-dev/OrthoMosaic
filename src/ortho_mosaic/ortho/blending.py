@@ -5,7 +5,7 @@ from enum import StrEnum
 from .blender import Blender
 from .blenders.feather import FeatherBlender
 from .blenders.multiband import MultibandBlender
-from .blenders.no_blending import NoBlending
+from .blenders.sharp import SharpBlender
 
 
 class Blending(StrEnum):
@@ -41,4 +41,4 @@ class Blending(StrEnum):
             case Blending.FEATHER:
                 return FeatherBlender()
             case Blending.NONE:
-                return NoBlending()
+                return SharpBlender()

@@ -12,13 +12,13 @@ from ortho_mosaic.ortho import (
     ExposureCompensation,
     FeatherBlender,
     GainCompensator,
-    HeightField,
+    IdentityExposureCompensator,
     MultibandBlender,
-    NoBlending,
-    NoCompensation,
     OrthoCandidates,
     SeamCost,
+    SharpBlender,
     SurfaceInterpolation,
+    SurfaceVisibilityTester,
     TrueOrtho,
     TrueOrthoGenerator,
     ViewLayer,
@@ -90,11 +90,11 @@ def sampled_clearance(
 
 
 @pytest.mark.parametrize("interpolation", list(SurfaceInterpolation))
-def test_height_field_matches_dense_sampling(
+def test_surface_visibility_matches_dense_sampling(
     interpolation: SurfaceInterpolation,
 ) -> None:
     surface = rough_surface()
-    field = HeightField(surface, interpolation, device=Device.CPU)
+    tester = SurfaceVisibilityTester(surface, interpolation, device=Device.CPU)
     rng = np.random.default_rng(1)
     centers = surface.grid.cell_centers().reshape(-1, 2)
     points = np.concatenate(
@@ -105,41 +105,41 @@ def test_height_field_matches_dense_sampling(
         eye = np.array(
             [rng.uniform(80, 160), rng.uniform(450, 540), rng.uniform(20, 60)]
         )
-        is_visible = field.is_visible(points, eye)
+        is_visible = tester.is_visible(points, eye)
         for index in range(trial, len(points), 80):
             rise = sampled_clearance(
                 surface, interpolation, points[index : index + 1].reshape(3), eye
             )
             # Dense sampling cannot settle rays that graze the clearance.
-            if abs(rise - field.clearance) < 0.003:
+            if abs(rise - tester.clearance) < 0.003:
                 continue
             compared += 1
-            assert is_visible[index] == (rise <= field.clearance)
+            assert is_visible[index] == (rise <= tester.clearance)
     assert compared > 200
 
 
-def test_height_field_shadow_of_a_wall() -> None:
+def test_surface_visibility_shadow_of_a_wall() -> None:
     grid = RasterGrid(0.0, 10.0, 1.0, 10, 10)
     heights = np.zeros(grid.shape)
     heights[:, 5] = 4.0
     surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
-    field = HeightField(surface, device=Device.CPU)
+    tester = SurfaceVisibilityTester(surface, device=Device.CPU)
     centers = grid.cell_centers().reshape(-1, 2)
     points = np.concatenate([centers, heights.reshape(-1, 1)], axis=1)
     # An eye high to the east: the wall's columns span x in [5, 6] and rise to 4.
     eye = np.array([20.0, 5.0, 60.0])
-    is_visible = field.is_visible(points, eye).reshape(grid.shape)
+    is_visible = tester.is_visible(points, eye).reshape(grid.shape)
     x = centers[:, 0].reshape(grid.shape)
     # The ray from x reaches height 4 at x + 4 (20 - x) / 60, clear if before x = 5.
     expected = np.logical_or(x > 5.0, x + 4.0 * (20.0 - x) / 60.0 < 5.0)
     assert not np.all(expected)
     np.testing.assert_array_equal(is_visible, expected)
     # Straight above, every point is visible.
-    assert np.all(field.is_visible(points[[2, 3]], np.array([2.5, 9.5, 50.0])))
+    assert np.all(tester.is_visible(points[[2, 3]], np.array([2.5, 9.5, 50.0])))
 
 
 @pytest.mark.parametrize("interpolation", list(SurfaceInterpolation))
-def test_height_field_border_cells_of_a_georeferenced_grid(
+def test_surface_visibility_border_cells_of_a_georeferenced_grid(
     interpolation: SurfaceInterpolation,
 ) -> None:
     # Far from the origin, border cell centers round just beyond the patches.
@@ -151,7 +151,7 @@ def test_height_field_border_cells_of_a_georeferenced_grid(
         row, column = corner.item(0), corner.item(1)
         heights[row : row + 20, column : column + 20] += rng.uniform(1.0, 3.0)
     surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
-    field = HeightField(surface, interpolation, device=Device.CPU)
+    tester = SurfaceVisibilityTester(surface, interpolation, device=Device.CPU)
     eye = np.array([500007.5, 3999992.5, 31.0])
     border = np.concatenate([np.arange(300) + 299 * 300, np.arange(300) * 300])
     rows, columns = np.divmod(border, 300)
@@ -163,36 +163,40 @@ def test_height_field_border_cells_of_a_georeferenced_grid(
         ],
         axis=1,
     )
-    is_visible = field.is_visible(points, eye)
+    is_visible = tester.is_visible(points, eye)
     compared = 0
     for index in range(0, len(points), 3):
         rise = sampled_clearance(
             surface, interpolation, points[index : index + 1].reshape(3), eye
         )
-        if abs(rise - field.clearance) < 0.01:
+        if abs(rise - tester.clearance) < 0.01:
             continue
         compared += 1
-        assert is_visible[index] == (rise <= field.clearance)
+        assert is_visible[index] == (rise <= tester.clearance)
     assert compared > 100
     # One eye per point gives the same answers.
     eyes = np.tile(eye, (len(points), 1))
-    np.testing.assert_array_equal(field.is_visible(points, eyes), is_visible)
+    np.testing.assert_array_equal(tester.is_visible(points, eyes), is_visible)
 
 
-def test_height_field_validation() -> None:
+def test_surface_visibility_validation() -> None:
     grid = RasterGrid(0.0, 2.0, 1.0, 2, 2)
     with pytest.raises(ValueError, match="single band"):
-        _ = HeightField(Raster(grid, np.zeros((2, 2, 3)), np.ones((2, 2), np.bool_)))
+        _ = SurfaceVisibilityTester(
+            Raster(grid, np.zeros((2, 2, 3)), np.ones((2, 2), np.bool_))
+        )
     with pytest.raises(ValueError, match="finite heights"):
-        _ = HeightField(Raster(grid, np.zeros((2, 2)), np.zeros((2, 2), np.bool_)))
+        _ = SurfaceVisibilityTester(
+            Raster(grid, np.zeros((2, 2)), np.zeros((2, 2), np.bool_))
+        )
     surface = Raster(grid, np.zeros((2, 2)), np.ones((2, 2), np.bool_))
     with pytest.raises(ValueError, match="clearance"):
-        _ = HeightField(surface, clearance=-1.0)
-    field = HeightField(surface, device=Device.CPU)
+        _ = SurfaceVisibilityTester(surface, clearance=-1.0)
+    tester = SurfaceVisibilityTester(surface, device=Device.CPU)
     with pytest.raises(ValueError, match="shape"):
-        _ = field.is_visible(np.zeros((3, 2)), np.zeros(3))
+        _ = tester.is_visible(np.zeros((3, 2)), np.zeros(3))
     with pytest.raises(ValueError, match="eyes"):
-        _ = field.is_visible(np.zeros((3, 3)), np.zeros((2, 3)))
+        _ = tester.is_visible(np.zeros((3, 3)), np.zeros((2, 3)))
 
 
 def test_true_ortho_matches_the_scene(ortho: TrueOrtho) -> None:
@@ -384,9 +388,9 @@ def test_multiband_blending_hides_an_exposure_step() -> None:
 
     steps = {
         type(blender).__name__: largest_step(blender.blend(labels, sharp, layers))
-        for blender in (MultibandBlender(), FeatherBlender(), NoBlending())
+        for blender in (MultibandBlender(), FeatherBlender(), SharpBlender())
     }
-    assert steps["NoBlending"] == pytest.approx(0.1, abs=1e-6)
+    assert steps["SharpBlender"] == pytest.approx(0.1, abs=1e-6)
     assert steps["MultibandBlender"] < 0.02
     assert steps["FeatherBlender"] < 0.02
 
@@ -448,10 +452,10 @@ def test_enumerations_build_their_classes() -> None:
     assert isinstance(ViewSelection.ALPHA_EXPANSION.build(), AlphaExpansionLabeler)
     assert isinstance(ViewSelection.BEST_VIEW.build(), BestViewLabeler)
     assert isinstance(ExposureCompensation.GAIN.build(), GainCompensator)
-    assert isinstance(ExposureCompensation.NONE.build(), NoCompensation)
+    assert isinstance(ExposureCompensation.NONE.build(), IdentityExposureCompensator)
     assert isinstance(Blending.MULTIBAND.build(), MultibandBlender)
     assert isinstance(Blending.FEATHER.build(), FeatherBlender)
-    assert isinstance(Blending.NONE.build(), NoBlending)
+    assert isinstance(Blending.NONE.build(), SharpBlender)
 
 
 def test_to_uint8(ortho: TrueOrtho) -> None:

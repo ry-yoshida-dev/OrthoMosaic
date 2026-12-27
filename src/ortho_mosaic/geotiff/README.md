@@ -9,7 +9,7 @@ Cloud Optimized GeoTIFF writing with the standard library and NumPy: square tile
 | Component | Description |
 |---|---|
 | [geotiff_writer.py](geotiff_writer.py) | `GeoTiffWriter`: writes a raster with its overviews, directories ahead of the tiles |
-| [geo_reference.py](geo_reference.py) | `GeoReference`: EPSG codes of the horizontal and vertical CRS |
+| [grid_crs.py](grid_crs.py) | `GridCrs`: EPSG codes of the horizontal and vertical CRS |
 | [crs_kind.py](crs_kind.py) | `CrsKind`: projected or geographic |
 | [compression.py](compression.py) | `Compression`: Deflate, LZMA, or none |
 | [predictor.py](predictor.py) | `Predictor`: automatic, horizontal, floating point, or none |

@@ -16,7 +16,7 @@ from ..raster.raster import Raster
 from ..raster.raster_grid import RasterGrid
 from .compression import Compression
 from .crs_kind import CrsKind
-from .geo_reference import GeoReference
+from .grid_crs import GridCrs
 from .nodata_encoding import NoDataEncoding
 from .overview_resampling import OverviewResampling
 from .predictor import Predictor
@@ -104,7 +104,7 @@ class GeoTiffWriter:
         self,
         path: str | Path,
         raster: Raster,
-        reference: GeoReference | None = None,
+        crs: GridCrs | None = None,
         encoding: NoDataEncoding = NoDataEncoding.VALUE,
         nodata: float | None = None,
     ) -> None:
@@ -118,7 +118,7 @@ class GeoTiffWriter:
         raster : Raster
             The raster; its values must be 8, 16 or 32-bit integers or 32 or
             64-bit floats.
-        reference : GeoReference or None, default None
+        crs : GridCrs or None, default None
             CRS of the grid; None writes the grid without a CRS.
         encoding : NoDataEncoding, default NoDataEncoding.VALUE
             How invalid cells are marked.
@@ -173,7 +173,7 @@ class GeoTiffWriter:
                 byte_counts,
                 is_big,
                 raster.grid if level == 0 else None,
-                reference,
+                crs,
                 fill if encoding == NoDataEncoding.VALUE else None,
             )
 
@@ -435,7 +435,7 @@ class GeoTiffWriter:
         byte_counts: list[int],
         is_big: bool,
         grid: RasterGrid | None,
-        reference: GeoReference | None,
+        crs: GridCrs | None,
         fill: float | None,
     ) -> TiffDirectory:
         """Return the directory of a level; the full level carries the georeference."""
@@ -479,13 +479,11 @@ class GeoTiffWriter:
                 TiffEntry.ascii(42113, "nan" if math.isnan(fill) else repr(fill))
             )
         if grid is not None:
-            entries += self._georeference(grid, reference)
+            entries += self._georeference(grid, crs)
         return TiffDirectory(tuple(entries))
 
     @staticmethod
-    def _georeference(
-        grid: RasterGrid, reference: GeoReference | None
-    ) -> list[TiffEntry]:
+    def _georeference(grid: RasterGrid, crs: GridCrs | None) -> list[TiffEntry]:
         """Return the GeoTIFF fields of a grid."""
         entries = [
             TiffEntry.doubles(33550, [grid.cell_size, grid.cell_size, 0.0]),
@@ -495,12 +493,12 @@ class GeoTiffWriter:
         ]
         # GTRasterTypeGeoKey: pixel is area.
         keys: list[tuple[int, int]] = [(1025, 1)]
-        if reference is not None:
-            is_projected = reference.kind == CrsKind.PROJECTED
+        if crs is not None:
+            is_projected = crs.kind == CrsKind.PROJECTED
             keys.append((1024, 1 if is_projected else 2))
-            keys.append((3072 if is_projected else 2048, reference.epsg))
-            if reference.vertical_epsg is not None:
-                keys.append((4096, reference.vertical_epsg))
+            keys.append((3072 if is_projected else 2048, crs.epsg))
+            if crs.vertical_epsg is not None:
+                keys.append((4096, crs.vertical_epsg))
         keys.sort()
         directory = [1, 1, 0, len(keys)]
         for key, value in keys:

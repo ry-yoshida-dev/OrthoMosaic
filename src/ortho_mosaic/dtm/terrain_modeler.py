@@ -6,7 +6,7 @@ import numpy as np
 
 from ..dsm.hole_filler import HoleFiller
 from ..dsm.hole_fillers.laplace import LaplaceHoleFiller
-from ..dsm.hole_selection import HoleSelection
+from ..dsm.hole_selector import HoleSelector
 from ..raster.raster import Raster
 from .ground_filter import GroundFilter
 from .ground_filters.smrf import SmrfGroundFilter
@@ -19,23 +19,23 @@ class TerrainModeler:
 
     The ground filter keeps the bare ground of the surface; the filler interpolates
     the terrain under every object, up to the grid border. The model covers what the
-    surface covers, with the interior holes that the selection fills.
+    surface covers, with the interior holes that the selector fills.
 
     Parameters
     ----------
     ground_filter : GroundFilter, default SmrfGroundFilter()
         Ground classification.
-    hole_filler : HoleFiller, default LaplaceHoleFiller(HoleSelection(is_border_filled=True))
+    hole_filler : HoleFiller, default LaplaceHoleFiller(HoleSelector(is_border_filled=True))
         Interpolation of the terrain under objects.
-    coverage : HoleSelection, default HoleSelection()
+    coverage : HoleSelector, default HoleSelector()
         Holes of the surface that the model still covers.
     """
 
     ground_filter: GroundFilter = field(default_factory=SmrfGroundFilter)
     hole_filler: HoleFiller = field(
-        default_factory=lambda: LaplaceHoleFiller(HoleSelection(is_border_filled=True))
+        default_factory=lambda: LaplaceHoleFiller(HoleSelector(is_border_filled=True))
     )
-    coverage: HoleSelection = field(default_factory=HoleSelection)
+    coverage: HoleSelector = field(default_factory=HoleSelector)
 
     def model(self, surface: Raster) -> Raster:
         """

@@ -9,7 +9,7 @@ from scipy.sparse.linalg import splu
 
 from ...raster.raster import Raster
 from ..hole_filler import HoleFiller
-from ..hole_selection import HoleSelection
+from ..hole_selector import HoleSelector
 
 
 @dataclass(frozen=True)
@@ -25,11 +25,11 @@ class LaplaceHoleFiller(HoleFiller):
 
     Parameters
     ----------
-    selection : HoleSelection, default HoleSelection()
+    selection : HoleSelector, default HoleSelector()
         Which holes to fill.
     """
 
-    selection: HoleSelection = field(default_factory=HoleSelection)
+    selection: HoleSelector = field(default_factory=HoleSelector)
 
     @override
     def fill(self, raster: Raster) -> Raster:

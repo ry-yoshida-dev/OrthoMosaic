@@ -6,8 +6,8 @@ import tifffile
 
 from ortho_mosaic.geotiff import (
     Compression,
-    GeoReference,
     GeoTiffWriter,
+    GridCrs,
     NoDataEncoding,
     OverviewResampling,
     Predictor,
@@ -57,7 +57,7 @@ def test_georeference_and_nodata(tmp_path: Path) -> None:
     is_valid[:10] = False
     path = tmp_path / "dem.tif"
     GeoTiffWriter().write(
-        path, Raster(GRID, values, is_valid), GeoReference(6677, vertical_epsg=6695)
+        path, Raster(GRID, values, is_valid), GridCrs(6677, vertical_epsg=6695)
     )
     with tifffile.TiffFile(path) as tiff:
         page = tiff.pages.first
@@ -166,4 +166,4 @@ def test_validation(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="multiple of 16"):
         _ = GeoTiffWriter(tile_size=100)
     with pytest.raises(ValueError, match="EPSG"):
-        _ = GeoReference(70000)
+        _ = GridCrs(70000)

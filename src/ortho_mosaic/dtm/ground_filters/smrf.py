@@ -8,7 +8,7 @@ import numpy as np
 from array_type import BoolArray
 
 from ...dsm.hole_fillers.laplace import LaplaceHoleFiller
-from ...dsm.hole_selection import HoleSelection
+from ...dsm.hole_selector import HoleSelector
 from ...raster.raster import Raster
 from ..gray_morphology import GrayMorphology
 from ..ground_filter import GroundFilter
@@ -78,7 +78,7 @@ class SmrfGroundFilter(GroundFilter):
             is_object |= last - opened > self.slope * radius * cell
             last = opened
         ground = np.logical_and(surface.is_valid, ~is_object)
-        terrain = LaplaceHoleFiller(HoleSelection(is_border_filled=True)).fill(
+        terrain = LaplaceHoleFiller(HoleSelector(is_border_filled=True)).fill(
             Raster(surface.grid, heights, ground)
         )
         provisional = np.asarray(terrain.values, dtype=np.float64)

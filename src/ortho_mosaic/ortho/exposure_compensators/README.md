@@ -9,4 +9,4 @@ Implementations of `ExposureCompensator`.
 | Component | Description |
 |---|---|
 | [gain.py](gain.py) | `GainCompensator`: gains of least squared mismatch in the overlaps |
-| [no_compensation.py](no_compensation.py) | `NoCompensation`: unit gains |
+| [identity.py](identity.py) | `IdentityExposureCompensator`: unit gains |

@@ -7,8 +7,8 @@ from array_type import BoolArray, Float64Array, Int64Array
 
 from ..device import Device
 from ..raster.raster import Raster
-from .height_field import HeightField
 from .surface_interpolation import SurfaceInterpolation
+from .surface_visibility_tester import SurfaceVisibilityTester
 
 
 @dataclass(frozen=True, eq=False)
@@ -22,13 +22,13 @@ class OrthoSurface:
         Surface heights, single band.
     heights : Float64Array
         The heights as 64-bit floats, (H, W), invalid cells at the lowest height.
-    field : HeightField
+    visibility_tester : SurfaceVisibilityTester
         Lines of sight over the surface.
     """
 
     surface: Raster
     heights: Float64Array
-    field: HeightField
+    visibility_tester: SurfaceVisibilityTester
 
     @classmethod
     def of(
@@ -69,11 +69,11 @@ class OrthoSurface:
         heights = np.asarray(surface.values, dtype=np.float64)
         if heights.ndim != 2:
             raise ValueError("Invalid surface: a single band.")
-        height_field = HeightField(
+        visibility_tester = SurfaceVisibilityTester(
             surface, interpolation, clearance, device, chunk_size
         )
         filled = np.where(surface.is_valid, heights, np.min(heights[surface.is_valid]))
-        return cls(surface, filled, height_field)
+        return cls(surface, filled, visibility_tester)
 
     @property
     def height(self) -> int:
