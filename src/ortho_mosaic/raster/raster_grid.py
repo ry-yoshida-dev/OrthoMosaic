@@ -71,13 +71,17 @@ class RasterGrid:
         -------
         RasterGrid
             The smallest aligned grid whose cells cover the box; a box edge on a
-            multiple of the cell size still gets a cell beyond it.
+            multiple of the cell size still gets a cell beyond it. Every point of
+            the box falls in a cell by :meth:`to_cells`, rounding included.
 
         Raises
         ------
         ValueError
-            If the box is empty or not finite.
+            If the box is empty or not finite, or the cell size is not positive
+            and finite.
         """
+        if not (math.isfinite(cell_size) and cell_size > 0.0):
+            raise ValueError("Invalid cell size: it must be positive and finite.")
         if not (np.all(np.isfinite(lower)) and np.all(np.isfinite(upper))):
             raise ValueError("Invalid box: it must be finite.")
         if np.any(upper < lower):
@@ -86,6 +90,11 @@ class RasterGrid:
         right = math.floor(upper.item(0) / cell_size) + 1
         bottom = math.floor(lower.item(1) / cell_size)
         top = math.floor(upper.item(1) / cell_size) + 1
+        # The rounding of the edges can put a corner of the box just outside.
+        left -= lower.item(0) < left * cell_size
+        top += upper.item(1) > top * cell_size
+        right += (upper.item(0) - left * cell_size) / cell_size >= right - left
+        bottom -= (top * cell_size - lower.item(1)) / cell_size >= top - bottom
         return cls(
             origin_x=left * cell_size,
             origin_y=top * cell_size,

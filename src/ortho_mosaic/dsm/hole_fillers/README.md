@@ -8,5 +8,5 @@ Implementations of `HoleFiller`.
 
 | Component | Description |
 |---|---|
-| [laplace.py](laplace.py) | `LaplaceHoleFiller`: harmonic interpolation, solved directly |
+| [laplace.py](laplace.py) | `LaplaceHoleFiller`: harmonic interpolation, solved by multigrid |
 | [nearest.py](nearest.py) | `NearestHoleFiller`: the height of the nearest valid cell |

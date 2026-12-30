@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import torch
 from array_type import Float64Array
 
 from ortho_mosaic import Device
@@ -133,3 +134,61 @@ def test_grid_covering_and_conversions() -> None:
     assert (coarse.width, coarse.height, coarse.cell_size) == (3, 3, 1.0)
     with pytest.raises(ValueError, match="cell size"):
         _ = RasterGrid(0.0, 0.0, 0.0, 1, 1)
+
+
+def test_laplace_matches_a_dense_solution_beyond_the_direct_limit() -> None:
+    rng = np.random.default_rng(6)
+    grid = RasterGrid(0.0, 0.0, 1.0, 90, 70)
+    values = 1500.0 + rng.normal(0.0, 5.0, grid.shape)
+    is_valid = np.zeros(grid.shape, np.bool_)
+    is_valid[rng.integers(0, 70, 60), rng.integers(0, 90, 60)] = True
+    filled = LaplaceHoleFiller(HoleSelector(is_border_filled=True)).fill(
+        Raster(grid, values, is_valid)
+    )
+    assert np.count_nonzero(~is_valid) > 4096
+    heights = np.asarray(filled.values)
+    np.testing.assert_array_equal(heights[is_valid], values[is_valid])
+    # Every filled cell is the mean of its neighbors inside the grid.
+    padded = np.pad(heights, 1, constant_values=np.nan)
+    neighbors = np.stack(
+        [padded[:-2, 1:-1], padded[2:, 1:-1], padded[1:-1, :-2], padded[1:-1, 2:]]
+    )
+    means = np.nanmean(neighbors, axis=0)
+    np.testing.assert_allclose(heights[~is_valid], means[~is_valid], atol=1e-9)
+
+
+@pytest.mark.parametrize("cell_size", [0.01, 0.05, 0.1, 0.3])
+def test_grid_covers_the_corners_of_its_box(cell_size: float) -> None:
+    # Coordinates written with two decimals, whose cells round either way.
+    rng = np.random.default_rng(7)
+    corners = np.round(rng.integers(-(10**6), 10**6, (500, 2)) * cell_size, 2)
+    sizes = np.round(rng.integers(0, 50, (500, 2)) * cell_size, 2)
+    boxes = np.asarray(
+        np.round(np.stack([corners, corners + sizes], axis=1), 2), dtype=np.float64
+    )
+    for index in range(len(boxes)):
+        box = boxes[index : index + 1].reshape(2, 2)
+        grid = RasterGrid.covering(box[0, :], box[1, :], cell_size)
+        cells = np.floor(grid.to_cells(box))
+        assert np.all(cells >= 0)
+        assert np.all(cells < [grid.width, grid.height])
+    with pytest.raises(ValueError, match="cell size"):
+        _ = RasterGrid.covering(np.zeros(2), np.ones(2), 0.0)
+
+
+def test_mesh_chunks_cut_large_faces(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes: list[int] = []
+    nonzero = torch.nonzero
+
+    def recorded(is_inside: torch.Tensor) -> torch.Tensor:
+        sizes.append(len(is_inside))
+        return nonzero(is_inside)
+
+    monkeypatch.setattr(torch, "nonzero", recorded)
+    vertices = np.array(
+        [[1000.0, 2000.0, 1.0], [1080.0, 2000.0, 2.0], [1000.0, 1940.0, 3.0]]
+    )
+    faces = np.array([[0, 1, 2]])
+    raster = MeshGridder(Device.CPU, chunk_size=100).grid(vertices, faces, GRID)
+    assert np.all(raster.is_valid)
+    assert sizes == [100] * 12

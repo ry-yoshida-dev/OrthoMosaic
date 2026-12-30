@@ -14,4 +14,5 @@ Digital surface models: elevation rasters of point clouds or meshes, and the fil
 | [hole_filler.py](hole_filler.py) | `HoleFiller`: abstract filling of invalid cells |
 | [hole_fillers/](hole_fillers/README.md) | Implementations of `HoleFiller` |
 | [hole_filling.py](hole_filling.py) | `HoleFilling`: the filling method, which builds its default filler |
+| [multigrid/](multigrid/README.md) | The linear solver of `LaplaceHoleFiller` |
 | [hole_selector.py](hole_selector.py) | `HoleSelector`: which holes to fill, by border contact and size |

@@ -4,12 +4,12 @@ from dataclasses import dataclass, field
 from typing import override
 
 import numpy as np
-from scipy.sparse import coo_array
-from scipy.sparse.linalg import splu
+from scipy.sparse import csr_array
 
 from ...raster.raster import Raster
 from ..hole_filler import HoleFiller
 from ..hole_selector import HoleSelector
+from ..multigrid import MultigridSolver
 
 
 @dataclass(frozen=True)
@@ -20,8 +20,8 @@ class LaplaceHoleFiller(HoleFiller):
     The filled heights solve the discrete Laplace equation, every filled cell the
     mean of its four neighbors, with the valid cells around the hole fixed and no
     flux across the grid border. The surface is smooth, has no spurious extrema,
-    and meets the hole's border continuously. The sparse symmetric system is solved
-    directly.
+    and meets the hole's border continuously. The time and the memory are linear in
+    the filled cells.
 
     Parameters
     ----------
@@ -52,6 +52,8 @@ class LaplaceHoleFiller(HoleFiller):
         rows, columns = np.divmod(unknowns, width)
         flat_values = values.ravel()
         flat_valid = is_valid.ravel()
+        # Heights relative to their mean leave the solver only the relief to resolve.
+        base = float(np.mean(flat_values[flat_valid]))
         degree = np.zeros(len(unknowns))
         known = np.zeros(len(unknowns))
         couple_rows: list[np.ndarray] = []
@@ -62,14 +64,14 @@ class LaplaceHoleFiller(HoleFiller):
             neighbor = np.where(is_inside, row * width + column, 0)
             degree += is_inside
             is_fixed = is_inside & flat_valid[neighbor]
-            known += np.where(is_fixed, flat_values[neighbor], 0.0)
+            known += np.where(is_fixed, flat_values[neighbor] - base, 0.0)
             is_free = is_inside & (number[neighbor] >= 0)
             couple_rows.append(np.flatnonzero(is_free))
             couple_columns.append(number[neighbor[is_free]])
         coupled_rows = np.concatenate(couple_rows)
         coupled_columns = np.concatenate(couple_columns)
         count = len(unknowns)
-        system = coo_array(
+        system = csr_array(
             (
                 np.concatenate([degree, -np.ones(len(coupled_rows))]),
                 (
@@ -78,12 +80,6 @@ class LaplaceHoleFiller(HoleFiller):
                 ),
             ),
             shape=(count, count),
-        ).tocsc()
-        factor = splu(
-            system,
-            permc_spec="MMD_AT_PLUS_A",
-            diag_pivot_thresh=0.0,
-            options={"SymmetricMode": True},
         )
-        flat_values[unknowns] = np.asarray(factor.solve(known), dtype=np.float64)
+        flat_values[unknowns] = MultigridSolver(system, is_hole).solve(known) + base
         return Raster(raster.grid, values, np.logical_or(is_valid, is_hole))

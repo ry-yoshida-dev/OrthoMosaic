@@ -105,22 +105,24 @@ class MeshGridder:
         heights = torch.full(
             (grid.cell_count,), -torch.inf, dtype=torch.float32, device=device
         )
-        start = 0
-        while start < len(faces):
-            first_end = ends.item(start - 1) if start > 0 else 0
-            stop = max(
-                start + 1,
-                int(np.searchsorted(ends, first_end + self.chunk_size, "right")),
+        begins = torch.cumsum(counts, dim=0) - counts
+        total = ends.item(-1)
+        for first in range(0, total, self.chunk_size):
+            last = min(first + self.chunk_size, total)
+            # Faces with a center in the chunk; the outer ones may be cut by it.
+            chunk = slice(
+                int(np.searchsorted(ends, first, "right")),
+                int(np.searchsorted(ends, last, "left")) + 1,
             )
             index, height = self._fragments(
                 grid.width,
-                corners[start:stop],
-                lower[start:stop],
-                spans[start:stop],
-                counts[start:stop],
+                corners[chunk],
+                lower[chunk],
+                spans[chunk],
+                begins[chunk],
+                torch.arange(first, last, device=device),
             )
             _ = heights.scatter_reduce_(0, index, height, reduce="amax")
-            start = stop
         top = np.asarray(heights.cpu().numpy(), dtype=np.float64)
         is_valid = np.isfinite(top)
         values[is_valid] = top[is_valid] + base
@@ -132,18 +134,17 @@ class MeshGridder:
         corners: torch.Tensor,
         lower: torch.Tensor,
         spans: torch.Tensor,
-        counts: torch.Tensor,
+        begins: torch.Tensor,
+        centers: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the cell index and face height of every center a chunk covers."""
-        device = corners.device
-        total = int(torch.sum(counts).item())
-        owner = torch.repeat_interleave(
-            torch.arange(len(counts), device=device), counts, output_size=total
-        )
-        local = (
-            torch.arange(total, device=device)
-            - (torch.cumsum(counts, dim=0) - counts)[owner]
-        )
+        """
+        Return the cell index and face height of the centers inside their faces.
+
+        Centers are numbered over the boxes of all faces in turn, the box of every
+        face beginning at its number in begins.
+        """
+        owner = torch.searchsorted(begins, centers, right=True) - 1
+        local = centers - begins[owner]
         columns = spans[owner, 0]
         x = lower[owner, 0] + local % columns
         y = lower[owner, 1] + torch.div(local, columns, rounding_mode="floor")
