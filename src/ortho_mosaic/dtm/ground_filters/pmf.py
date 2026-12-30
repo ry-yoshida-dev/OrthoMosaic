@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import override
 
@@ -17,9 +18,9 @@ class PmfGroundFilter(GroundFilter):
     Progressive morphological filter (Zhang et al., 2003).
 
     The surface is opened by squares whose sides grow exponentially, 2 b^k + 1
-    cells; a cell whose opening drops by more than the threshold of the step,
-    slope * (w_k - w_{k-1}) * cell + initial distance capped at the maximum
-    distance, belongs to an object.
+    cells, the last one the window itself; a cell whose opening drops by more than
+    the threshold of the step, slope * (w_k - w_{k-1}) * cell + initial distance
+    capped at the maximum distance, belongs to an object.
 
     Parameters
     ----------
@@ -70,16 +71,16 @@ class PmfGroundFilter(GroundFilter):
         morphology = GrayMorphology()
         is_object = np.zeros(surface.grid.shape, dtype=np.bool_)
         last = heights
+        largest = max(1, math.ceil(self.window / cell))
+        half_width = 0
         previous_size = 1
         step = 0
-        while True:
-            half_width = round(self.base**step)
+        while half_width < largest:
+            half_width = min(round(self.base**step), largest)
             size = 2 * half_width + 1
             step += 1
             if size == previous_size:
                 continue
-            if half_width * cell > self.window and previous_size > 1:
-                break
             threshold = (
                 self.initial_distance
                 if previous_size == 1

@@ -38,7 +38,9 @@ class CsfGroundFilter(GroundFilter):
     that connect, through neighbors of similar surface height, to a fixed
     particle, so slopes and hills the stiff cloth spans stay ground.
 
-    The defaults are those of the reference implementation.
+    The defaults are those of the reference implementation, except that its code
+    multiplies the gravity by the squared time step twice; a gravity of 0.0845, 0.2
+    times 0.65^2, reproduces its fall per step at the default time step.
 
     Parameters
     ----------
@@ -122,11 +124,13 @@ class CsfGroundFilter(GroundFilter):
         See :meth:`GroundFilter.classify`.
         """
         heights = self.filled_heights(surface)
+        if heights.size == 0:
+            return surface.is_valid.copy()
         device = self.device.resolve()
         height, width = surface.grid.shape
         factor = max(1, round(self.cloth_resolution / surface.grid.cell_size))
         # The inverted surface, relative to its lowest point for 32-bit precision.
-        base = float(np.max(heights)) if heights.size > 0 else 0.0
+        base = float(np.max(heights))
         inverted_cells = torch.as_tensor(
             base - heights, dtype=torch.float32, device=device
         )

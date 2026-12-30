@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -12,9 +13,10 @@ class GrayMorphology:
     """
     Exact grayscale erosion, dilation and opening by disks and squares.
 
-    A line minimum of any width costs O(N) by the van Herk / Gil-Werman algorithm:
-    block prefix and suffix minima. A square is two line passes; a disk of radius r
-    is the minimum, over its 2r + 1 rows, of the line minima of the row's half
+    The minima over runs of 1, 2, 4, ... cells follow from one another by one
+    elementwise minimum each, and the minimum over a line of any width is that of two
+    overlapping runs, so it costs O(N log w). A square is two line passes; a disk of
+    radius r is the minimum, over its 2r + 1 rows, of the line minima of the row's half
     width shifted to that row, so it costs O(r N) instead of O(r^2 N). Cells beyond
     the raster are ignored, as if they held +infinity for erosion and -infinity for
     dilation.
@@ -39,21 +41,19 @@ class GrayMorphology:
         """
         if radius <= 0:
             return values.copy()
-        half_widths = [
-            math.isqrt(radius * radius - dy * dy) for dy in range(radius + 1)
-        ]
-        lines = {
-            width: self._line_minimum(values, width, axis=1)
-            for width in set(half_widths)
-        }
-        result = lines[half_widths[0]].copy()
         height = len(values)
-        for dy in range(1, radius + 1):
-            line = lines[half_widths[dy]]
-            if dy >= height:
-                break
-            _ = np.minimum(result[:-dy], line[dy:], out=result[:-dy])
-            _ = np.minimum(result[dy:], line[:-dy], out=result[dy:])
+        if height == 0:
+            return values.copy()
+        result = np.full(values.shape, np.inf)
+        # From the narrowest row of the disk to its middle.
+        shifts = range(min(radius, height - 1), -1, -1)
+        lines = self._line_minima(
+            values, [math.isqrt(radius * radius - dy * dy) for dy in shifts]
+        )
+        for dy, line in zip(shifts, lines, strict=True):
+            upper, lower = result[: height - dy], result[dy:]
+            _ = np.minimum(upper, line[dy:], out=upper)
+            _ = np.minimum(lower, line[: height - dy], out=lower)
         return result
 
     def dilate_disk(self, values: Float64Array, radius: int) -> Float64Array:
@@ -117,25 +117,37 @@ class GrayMorphology:
             self._line_minimum(negated, half_width, 0), half_width, 1
         )
 
-    @staticmethod
-    def _line_minimum(values: Float64Array, half_width: int, axis: int) -> Float64Array:
+    def _line_minimum(
+        self, values: Float64Array, half_width: int, axis: int
+    ) -> Float64Array:
         """Return the minimum over 2 half_width + 1 cells along an axis."""
-        if half_width <= 0:
-            return values.copy()
         moved = np.moveaxis(values, axis, -1)
-        length = int(np.size(moved, -1))
-        window = 2 * half_width + 1
-        blocks = -(-(length + 2 * half_width) // window)
-        rows = len(moved)
-        padded = np.full((rows, blocks * window), np.inf)
-        padded[:, half_width : half_width + length] = moved
-        shaped = padded.reshape(rows, blocks, window)
-        prefix = np.minimum.accumulate(shaped, axis=-1).reshape(padded.shape)
-        suffix = np.flip(
-            np.minimum.accumulate(np.flip(shaped, axis=-1), axis=-1), axis=-1
-        ).reshape(padded.shape)
-        # The window starting at i spans the suffix of its block and a prefix of the next.
-        result = np.minimum(
-            suffix[..., :length], prefix[..., window - 1 : window - 1 + length]
-        )
-        return np.moveaxis(result, -1, axis)
+        return np.moveaxis(next(self._line_minima(moved, [half_width])), -1, axis)
+
+    @staticmethod
+    def _line_minima(
+        values: Float64Array, half_widths: Sequence[int]
+    ) -> Iterator[Float64Array]:
+        """Yield the minimum over 2 w + 1 cells along the rows for ascending w."""
+        length = int(np.size(values, 1))
+        # A window wider than the row holds all of it.
+        reach = min(half_widths[-1], length)
+        # Entry i of the runs is the minimum of span padded cells from i on.
+        runs = np.full((len(values), length + 2 * reach), np.inf)
+        runs[:, reach : reach + length] = values
+        span = 1
+        line = values
+        previous = 0
+        for half_width in half_widths:
+            width = min(half_width, reach)
+            if width > previous:
+                while 2 * span <= 2 * width + 1:
+                    runs = np.minimum(runs[:, :-span], runs[:, span:])
+                    span *= 2
+                first = reach - width
+                last = reach + width + 1 - span
+                line = np.minimum(
+                    runs[:, first : first + length], runs[:, last : last + length]
+                )
+                previous = width
+            yield line

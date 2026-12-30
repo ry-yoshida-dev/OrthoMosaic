@@ -12,7 +12,7 @@ from ortho_mosaic.dtm import (
     SmrfGroundFilter,
     TerrainModeler,
 )
-from ortho_mosaic.raster import Raster
+from ortho_mosaic.raster import Raster, RasterGrid
 
 from .terrain import SCENE_GRID, ground_height, scene_surface
 
@@ -104,3 +104,26 @@ def test_validation() -> None:
     with pytest.raises(ValueError, match="rigidness"):
         _ = CsfGroundFilter(rigidness=0)
     assert isinstance(GroundFiltering.CSF.build(), CsfGroundFilter)
+
+
+@pytest.mark.parametrize("ground_filter", FILTERS, ids=["smrf", "pmf", "csf"])
+@pytest.mark.parametrize("shape", [(0, 0), (0, 5), (1, 1), (1, 7), (7, 1), (2, 3)])
+def test_filters_take_empty_and_narrow_rasters(
+    ground_filter: GroundFilter, shape: tuple[int, int]
+) -> None:
+    grid = RasterGrid(0.0, 0.0, 1.0, shape[1], shape[0])
+    surface = Raster(grid, np.full(shape, 5.0), np.ones(shape, np.bool_))
+    assert np.all(ground_filter.classify(surface))
+    np.testing.assert_allclose(TerrainModeler(ground_filter).model(surface).values, 5.0)
+
+
+@pytest.mark.parametrize("window", [9.0, 15.0, 18.0])
+def test_progressive_filter_reaches_its_window(window: float) -> None:
+    # A building just narrower than the largest square, 2 window + 1 cells.
+    grid = RasterGrid(0.0, 0.0, 1.0, 100, 90)
+    heights = np.zeros(grid.shape)
+    side = int(2 * window)
+    heights[25 : 25 + side, 30 : 30 + side] = 6.0
+    surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
+    is_ground = PmfGroundFilter(window=window).classify(surface)
+    np.testing.assert_array_equal(is_ground, np.equal(heights, 0.0))

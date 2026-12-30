@@ -82,8 +82,12 @@ class SmrfGroundFilter(GroundFilter):
             Raster(surface.grid, heights, ground)
         )
         provisional = np.asarray(terrain.values, dtype=np.float64)
-        gradients = np.asarray(np.gradient(provisional, cell), dtype=np.float64)
-        slopes = np.sqrt(np.sum(gradients**2, axis=0))
+        squared_slopes = np.zeros(surface.grid.shape, dtype=np.float64)
+        for axis, count in enumerate(surface.grid.shape):
+            # A single row or column has no slope across it.
+            if count > 1:
+                squared_slopes += np.gradient(provisional, cell, axis=axis) ** 2
+        slopes = np.sqrt(squared_slopes)
         distance = np.abs(np.asarray(surface.values, dtype=np.float64) - provisional)
         is_near = np.less_equal(
             distance, self.elevation_threshold + self.scaling_factor * slopes
