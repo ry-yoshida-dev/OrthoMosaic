@@ -349,8 +349,8 @@ class TrueOrthoGenerator:
                 if margin > 0
                 else is_own
             )
-            region = np.logical_and(region, scene.is_valid[window])
-            others = np.logical_and(region, ~is_own)
+            # Windows keep the whole margin, invalid cells too: blenders read it all.
+            others = np.logical_and(region & scene.is_valid[window], ~is_own)
             other_rows, other_columns = np.nonzero(others)
             other_cells = (other_rows + top) * scene.width + other_columns + left
             is_seen = is_own.copy()

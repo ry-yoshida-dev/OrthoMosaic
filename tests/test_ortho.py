@@ -15,6 +15,7 @@ from ortho_mosaic.ortho import (
     IdentityExposureCompensator,
     MultibandBlender,
     OrthoCandidates,
+    OrthoSurface,
     SeamCost,
     SharpBlender,
     SurfaceInterpolation,
@@ -473,3 +474,90 @@ def test_generator_validation() -> None:
         _ = TrueOrthoGenerator(chunk_size=0)
     with pytest.raises(ValueError, match="weights"):
         _ = AlphaExpansionLabeler(smoothness=-1.0)
+
+
+@pytest.mark.parametrize("label_stride", [1, 3, 4])
+@pytest.mark.parametrize("data_term", list(DataTerm))
+def test_every_visible_cell_has_a_view(
+    views: list[PinholeView], label_stride: int, data_term: DataTerm
+) -> None:
+    surface, _ = aerial_surface()
+    heights = np.asarray(surface.values, dtype=np.float64).copy()
+    is_valid = np.ones(AERIAL_GRID.shape, np.bool_)
+    # A hole in a roof, and cells beside it, seen from the side.
+    is_valid[70:80, 55:65] = False
+    surface = Raster(AERIAL_GRID, heights, is_valid)
+    points = np.concatenate(
+        [AERIAL_GRID.cell_centers().reshape(-1, 2), heights.reshape(-1, 1)], axis=1
+    )
+    view = views[5]
+    _, is_seen = view.observe(points)
+    tester = SurfaceVisibilityTester(surface, device=Device.CPU)
+    is_seen &= tester.is_visible(points, view.camera_center)
+    result = TrueOrthoGenerator(
+        data_term=data_term, label_stride=label_stride, device=Device.CPU
+    ).generate(surface, [view])
+    np.testing.assert_array_equal(
+        result.image.is_valid, is_seen.reshape(AERIAL_GRID.shape) & is_valid
+    )
+
+
+def test_slopes_keep_walls_and_holes_out() -> None:
+    grid = RasterGrid(0.0, 0.0, 0.5, 8, 6)
+    centers = grid.cell_centers()
+    heights = 0.4 * centers[..., 0] - 0.2 * centers[..., 1]
+    heights[:, 5:] += 10.0
+    is_valid = np.ones(grid.shape, np.bool_)
+    is_valid[2, 2] = False
+    surface = OrthoSurface.of(
+        Raster(grid, np.where(is_valid, heights, 0.0), is_valid),
+        SurfaceInterpolation.NEAREST,
+        0.01,
+        Device.CPU,
+        1 << 20,
+    )
+    slopes = surface.slopes(np.flatnonzero(is_valid))
+    np.testing.assert_allclose(slopes, np.tile([0.4, -0.2], (len(slopes), 1)))
+
+
+def test_multiband_blending_of_one_view_is_lossless_over_scattered_cells(
+    views: list[PinholeView],
+) -> None:
+    surface, _ = aerial_surface()
+    is_valid = np.zeros(AERIAL_GRID.shape, np.bool_)
+    is_valid[64, 64] = True
+    is_valid[96:98, 64:66] = True
+    is_valid[30:33, 20:180] = True
+    is_valid[110:150, 90:130] = True
+    holed = Raster(AERIAL_GRID, surface.values, is_valid)
+    images = [
+        np.asarray(
+            TrueOrthoGenerator(blender=blender, device=Device.CPU)
+            .generate(holed, [views[4]])
+            .image.values
+        )
+        for blender in (MultibandBlender(), SharpBlender())
+    ]
+    np.testing.assert_allclose(images[0], images[1], atol=1e-5)
+
+
+@pytest.mark.parametrize("selection", list(ViewSelection))
+def test_views_that_see_nothing_leave_the_image_empty(
+    views: list[PinholeView], selection: ViewSelection
+) -> None:
+    grid = RasterGrid(9000.0, 9000.0, 1.0, 20, 10)
+    surface = Raster(grid, np.zeros(grid.shape), np.ones(grid.shape, np.bool_))
+    result = TrueOrthoGenerator(labeler=selection.build(), device=Device.CPU).generate(
+        surface, views
+    )
+    assert not np.any(result.image.is_valid)
+
+
+@pytest.mark.parametrize("blending", list(Blending))
+def test_blended_colors_stay_in_range(blending: Blending) -> None:
+    labels = np.zeros((8, 9), np.int64)
+    bright = np.full((8, 9, 3), 1.2, dtype=np.float32)
+    seen = np.ones((8, 9), np.bool_)
+    layers = [ViewLayer(0, 0, 0, bright, seen, seen)]
+    result = blending.build().blend(labels, bright, layers)
+    np.testing.assert_allclose(result, 1.0, atol=1e-6)

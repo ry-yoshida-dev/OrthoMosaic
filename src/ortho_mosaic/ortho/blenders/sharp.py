@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import override
 
+import numpy as np
 from array_type import Float32Array, Int64Array
 
 from ..blender import Blender
@@ -35,4 +36,4 @@ class SharpBlender(Blender):
 
         See :meth:`Blender.blend`.
         """
-        return sharp.copy()
+        return np.asarray(np.clip(sharp, 0.0, 1.0), dtype=np.float32)

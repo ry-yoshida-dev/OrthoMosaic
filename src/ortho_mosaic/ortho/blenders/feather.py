@@ -72,6 +72,5 @@ class FeatherBlender(Blender):
             total[window] += weight[:, :, None] * layer.colors
             weights[window] += weight
         blended = total / np.maximum(weights, 1e-12)[:, :, None]
-        return np.asarray(
-            np.where(weights[:, :, None] > 0.0, blended, sharp), dtype=np.float32
-        )
+        composite = np.where(weights[:, :, None] > 0.0, blended, sharp)
+        return np.asarray(np.clip(composite, 0.0, 1.0), dtype=np.float32)

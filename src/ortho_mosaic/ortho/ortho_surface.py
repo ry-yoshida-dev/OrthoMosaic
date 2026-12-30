@@ -118,25 +118,30 @@ class OrthoSurface:
         """
         Return the height gradient along map x and y at flat cell indices, (P, 2).
 
-        Central differences inside the grid and one-sided ones on its border, as
-        numpy.gradient takes them, computed only at the cells asked for.
+        Along each axis, the smaller of the slopes to the two neighbors, zero where
+        they have opposite signs, so the foot and the top of a wall keep the slope of
+        the surface they belong to instead of the wall's. Neighbors beyond the grid
+        or without a height do not count.
         """
         flat = self.heights.reshape(-1)
+        is_valid = self.is_valid.reshape(-1)
         rows, columns = np.divmod(cells, self.width)
-        cell = self.cell_size
         result = np.zeros((len(cells), 2), dtype=np.float64)
-        for axis, (index, count) in enumerate(
-            ((columns, self.width), (rows, self.height))
+        for axis, (index, count, stride) in enumerate(
+            ((columns, self.width, 1), (rows, self.height, self.width))
         ):
-            before = np.maximum(index - 1, 0)
-            after = np.minimum(index + 1, count - 1)
-            stride = 1 if axis == 0 else self.width
-            rise = (
-                flat[cells + (after - index) * stride]
-                - flat[cells + (before - index) * stride]
-            )
-            run = np.maximum(after - before, 1) * cell
-            result[:, axis] = rise / run
+            before = np.where(index > 0, cells - stride, cells)
+            after = np.where(index < count - 1, cells + stride, cells)
+            before = np.where(is_valid[before], before, cells)
+            after = np.where(is_valid[after], after, cells)
+            backward = flat[cells] - flat[before]
+            forward = flat[after] - flat[cells]
+            # A missing neighbor leaves the slope to the other one.
+            backward = np.where(np.equal(before, cells), forward, backward)
+            forward = np.where(np.equal(after, cells), backward, forward)
+            smaller = np.where(np.abs(backward) < np.abs(forward), backward, forward)
+            result[:, axis] = np.where(backward * forward > 0.0, smaller, 0.0)
+        result /= self.cell_size
         # Rows run south, so the northward slope is minus the slope down the rows.
         result[:, 1] *= -1.0
         return result

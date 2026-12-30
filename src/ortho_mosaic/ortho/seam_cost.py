@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import override
 
 import numpy as np
-from array_type import FloatArray, IndexArray, Int64Array
+from array_type import BoolArray, FloatArray, IndexArray, Int64Array
 from graph_analysis.algorithms import PairwiseCost
 
 from .ortho_candidates import OrthoCandidates
@@ -68,9 +68,11 @@ class SeamCost(PairwiseCost):
 
     def _difference(
         self, nodes: Int64Array, first_labels: IndexArray, second_labels: IndexArray
-    ) -> tuple[FloatArray, FloatArray]:
+    ) -> tuple[FloatArray, BoolArray]:
         """Return the color difference of two views at nodes and whether both see."""
         colors = self.candidates.colors
+        if len(colors) == 0:
+            return np.zeros(len(nodes)), np.zeros(len(nodes), dtype=np.bool_)
         first, is_first = self.candidates.find(nodes, first_labels.astype(np.int64))
         second, is_second = self.candidates.find(nodes, second_labels.astype(np.int64))
         difference = np.mean(np.abs(colors[first] - colors[second]), axis=1)

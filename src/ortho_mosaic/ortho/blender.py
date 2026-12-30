@@ -47,8 +47,8 @@ class Blender(ABC):
         labels : Int64Array
             View of every cell, (H, W); -1 for none.
         sharp : Float32Array
-            RGB color of every cell from its own view, (H, W, 3); zero where no
-            view is labeled.
+            RGB color of every cell from its own view, (H, W, 3), above 1 where a
+            gain takes it there; zero where no view is labeled.
         layers : Iterable[ViewLayer]
             Layers whose own cells partition the labeled cells, each covering the
             margin around its own cells within the grid, aligned; they may be
