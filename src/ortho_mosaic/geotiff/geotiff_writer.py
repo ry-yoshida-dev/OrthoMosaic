@@ -129,15 +129,17 @@ class GeoTiffWriter:
         Raises
         ------
         ValueError
-            If the data type is not supported, the nodata value does not fit the
-            data type, an alpha band is asked of a type other than 8 or 16-bit
-            unsigned, the predictor does not suit the type, or a classic TIFF
-            would pass 4 GiB.
+            If the raster is empty, the data type is not supported, the nodata
+            value does not fit the data type, an alpha band is asked of a type
+            other than 8 or 16-bit unsigned, the predictor does not suit the type,
+            or a classic TIFF would pass 4 GiB.
         """
         values = np.asarray(raster.values)
         dtype = values.dtype
         if dtype not in _SUPPORTED:
             raise ValueError(f"Invalid data type: {dtype} is not supported.")
+        if values.size == 0:
+            raise ValueError("Invalid raster: a TIFF image holds at least one cell.")
         if encoding == NoDataEncoding.ALPHA and dtype not in _ALPHA_TYPES:
             raise ValueError(
                 f"Invalid encoding: GDAL ignores the alpha of {dtype}; use VALUE."
@@ -231,10 +233,15 @@ class GeoTiffWriter:
             if not is_float:
                 raise ValueError("Invalid nodata: integer rasters need a nodata value.")
             return math.nan
-        if not is_float:
+        if is_float:
+            with np.errstate(over="ignore"):
+                stored = np.full(1, nodata, dtype=np.float64).astype(dtype)
+            is_held = bool(np.all(np.isfinite(stored))) or not math.isfinite(nodata)
+        else:
             limits = np.iinfo(dtype)
-            if not (float(nodata).is_integer() and limits.min <= nodata <= limits.max):
-                raise ValueError(f"Invalid nodata: {nodata} does not fit {dtype}.")
+            is_held = float(nodata).is_integer() and limits.min <= nodata <= limits.max
+        if not is_held:
+            raise ValueError(f"Invalid nodata: {nodata} does not fit {dtype}.")
         return float(nodata)
 
     def _predictor(self, dtype: np.dtype) -> Predictor:
@@ -475,8 +482,10 @@ class GeoTiffWriter:
         if extra > 0:
             entries.append(TiffEntry.shorts(338, extra_kinds))
         if fill is not None:
+            # Integers without a decimal point: some readers parse the tag as one.
+            is_float = np.issubdtype(dtype, np.floating)
             entries.append(
-                TiffEntry.ascii(42113, "nan" if math.isnan(fill) else repr(fill))
+                TiffEntry.ascii(42113, repr(fill) if is_float else str(int(fill)))
             )
         if grid is not None:
             entries += self._georeference(grid, crs)

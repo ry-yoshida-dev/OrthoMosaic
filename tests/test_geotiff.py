@@ -167,3 +167,36 @@ def test_validation(tmp_path: Path) -> None:
         _ = GeoTiffWriter(tile_size=100)
     with pytest.raises(ValueError, match="EPSG"):
         _ = GridCrs(70000)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "nodata", "text"),
+    [(np.uint8, 255.0, "255"), (np.int16, -9999.0, "-9999"), (np.int32, -1.0, "-1")],
+)
+def test_integer_nodata_has_no_decimal_point(
+    tmp_path: Path, dtype: type[np.generic], nodata: float, text: str
+) -> None:
+    is_valid = np.ones(GRID.shape, np.bool_)
+    is_valid[0] = False
+    path = tmp_path / "classes.tif"
+    values: np.ndarray = np.ones(GRID.shape, dtype=dtype)
+    GeoTiffWriter().write(path, Raster(GRID, values, is_valid), nodata=nodata)
+    with tifffile.TiffFile(path) as tiff:
+        page = tiff.pages.first
+        assert page.tags["GDAL_NODATA"].value == text
+        assert page.nodata == nodata
+
+
+def test_nodata_beyond_the_float_range_is_refused(tmp_path: Path) -> None:
+    values = np.zeros(GRID.shape, np.float32)
+    raster = Raster(GRID, values, np.ones(GRID.shape, np.bool_))
+    with pytest.raises(ValueError, match="does not fit"):
+        GeoTiffWriter().write(tmp_path / "a.tif", raster, nodata=1e300)
+    # The lowest 32-bit float as it is usually printed, rounded away from zero.
+    GeoTiffWriter().write(tmp_path / "a.tif", raster, nodata=-3.4028235e38)
+    empty = RasterGrid(0.0, 0.0, 1.0, 0, 4)
+    with pytest.raises(ValueError, match="at least one cell"):
+        GeoTiffWriter().write(
+            tmp_path / "b.tif",
+            Raster(empty, np.zeros((4, 0)), np.zeros((4, 0), np.bool_)),
+        )
