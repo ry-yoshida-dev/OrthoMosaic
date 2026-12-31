@@ -45,7 +45,7 @@ class MultigridSolver:
         areas = np.bincount(np.asarray(regions, dtype=np.int64).reshape(-1))
         is_direct = not np.any(areas[1:] > _DIRECT_LIMIT)
         while not is_direct and np.count_nonzero(is_unknown) > _DIRECT_LIMIT:
-            level, is_unknown = MultigridLevel.of(system, is_unknown)
+            level, is_unknown = MultigridLevel.from_system(system, is_unknown)
             system = level.coarsened()
             levels.append(level)
         coarsest = splu(

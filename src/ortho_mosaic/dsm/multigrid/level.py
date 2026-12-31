@@ -35,7 +35,7 @@ class MultigridLevel:
     restriction: csr_array
 
     @classmethod
-    def of(
+    def from_system(
         cls, system: csr_array, is_unknown: BoolArray
     ) -> tuple[MultigridLevel, BoolArray]:
         """
