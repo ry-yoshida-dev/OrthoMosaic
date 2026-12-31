@@ -31,7 +31,7 @@ class OrthoSurface:
     visibility_tester: SurfaceVisibilityTester
 
     @classmethod
-    def of(
+    def from_raster(
         cls,
         surface: Raster,
         interpolation: SurfaceInterpolation,

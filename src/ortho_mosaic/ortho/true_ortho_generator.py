@@ -125,7 +125,7 @@ class TrueOrthoGenerator:
         ValueError
             If the surface has several bands or no valid cell.
         """
-        scene = OrthoSurface.of(
+        scene = OrthoSurface.from_raster(
             surface, self.interpolation, self.clearance, self.device, self.chunk_size
         )
         boxes = self._footprints(scene, views)

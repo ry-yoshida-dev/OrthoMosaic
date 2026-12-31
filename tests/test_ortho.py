@@ -509,7 +509,7 @@ def test_slopes_keep_walls_and_holes_out() -> None:
     heights[:, 5:] += 10.0
     is_valid = np.ones(grid.shape, np.bool_)
     is_valid[2, 2] = False
-    surface = OrthoSurface.of(
+    surface = OrthoSurface.from_raster(
         Raster(grid, np.where(is_valid, heights, 0.0), is_valid),
         SurfaceInterpolation.NEAREST,
         0.01,
