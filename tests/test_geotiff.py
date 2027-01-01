@@ -200,3 +200,74 @@ def test_nodata_beyond_the_float_range_is_refused(tmp_path: Path) -> None:
             tmp_path / "b.tif",
             Raster(empty, np.zeros((4, 0)), np.zeros((4, 0), np.bool_)),
         )
+
+
+def write_levels(path: Path, values: np.ndarray, is_valid: np.ndarray) -> np.ndarray:
+    """Write a 32 x 32 raster in tiles of 16 and return its overview."""
+    grid = RasterGrid(0.0, 0.0, 1.0, 32, 32)
+    GeoTiffWriter(tile_size=16).write(
+        path, Raster(grid, values, is_valid), nodata=-100.0
+    )
+    levels, _, _ = read(path)
+    assert [level.shape for level in levels] == [(32, 32), (16, 16)]
+    return levels[1]
+
+
+def test_integer_overviews_round_half_away_from_zero(tmp_path: Path) -> None:
+    values = np.zeros((32, 32), np.int16)
+    is_valid = np.ones((32, 32), np.bool_)
+    values[0:2, 0:2] = [[-1, -2], [-1, -2]]
+    values[0:2, 2:4] = [[1, 2], [1, 2]]
+    values[2:4, 0:2] = [[-1, -1], [-1, -2]]
+    values[2:4, 2:4] = [[9, 4], [50, 5]]
+    is_valid[2:4, 2] = False
+    overview = write_levels(tmp_path / "a.tif", values, is_valid)
+    np.testing.assert_array_equal(overview[:2, :2], [[-2, 2], [-1, 5]])
+
+
+def test_nearest_overviews_take_the_first_valid_cell(tmp_path: Path) -> None:
+    values = np.arange(32 * 32, dtype=np.uint32).reshape(32, 32)
+    is_valid = np.ones((32, 32), np.bool_)
+    is_valid[0, :2] = False
+    is_valid[0:2, 2:4] = False
+    path = tmp_path / "a.tif"
+    GeoTiffWriter(tile_size=16, overview_resampling=OverviewResampling.NEAREST).write(
+        path,
+        Raster(RasterGrid(0.0, 0.0, 1.0, 32, 32), values, is_valid),
+        nodata=9999.0,
+    )
+    levels, _, _ = read(path)
+    assert levels[0].dtype == np.uint32
+    np.testing.assert_array_equal(levels[1][0, :3], [32, 9999, 4])
+
+
+def test_overviews_can_be_left_out_and_small_files_stay_classic(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "a.tif"
+    raster = Raster(
+        GRID, np.ones(GRID.shape, np.float32), np.ones(GRID.shape, np.bool_)
+    )
+    GeoTiffWriter(tile_size=16, is_overviewed=False, worker_count=1).write(path, raster)
+    with tifffile.TiffFile(path) as tiff:
+        assert len(tiff.pages) == 1
+        assert not tiff.is_bigtiff
+
+
+def test_types_and_predictors_that_do_not_fit_are_refused(tmp_path: Path) -> None:
+    is_valid = np.ones(GRID.shape, np.bool_)
+    path = tmp_path / "a.tif"
+    with pytest.raises(ValueError, match="Invalid data type"):
+        GeoTiffWriter().write(
+            path, Raster(GRID, np.zeros(GRID.shape, np.int64), is_valid)
+        )
+    classes = Raster(GRID, np.full(GRID.shape, 7, np.uint8), is_valid)
+    with pytest.raises(ValueError, match="floats only"):
+        GeoTiffWriter(predictor=Predictor.FLOATING_POINT).write(
+            path, classes, encoding=NoDataEncoding.NONE
+        )
+    GeoTiffWriter(predictor=Predictor.NONE).write(
+        path, classes, encoding=NoDataEncoding.NONE
+    )
+    with tifffile.TiffFile(path) as tiff:
+        assert tiff.pages.first.predictor == 1

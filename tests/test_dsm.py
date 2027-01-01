@@ -192,3 +192,53 @@ def test_mesh_chunks_cut_large_faces(monkeypatch: pytest.MonkeyPatch) -> None:
     raster = MeshGridder(Device.CPU, chunk_size=100).grid(vertices, faces, GRID)
     assert np.all(raster.is_valid)
     assert sizes == [100] * 12
+
+
+def test_gridders_refuse_malformed_points_and_meshes() -> None:
+    for points in (np.zeros((3, 2)), np.full((1, 3), np.nan)):
+        with pytest.raises(ValueError, match="Invalid points"):
+            _ = PointGridder().grid(points, GRID)
+        with pytest.raises(ValueError, match="Invalid vertices"):
+            _ = MeshGridder(Device.CPU).grid(points, np.zeros((0, 3), np.int64), GRID)
+    vertices = np.zeros((3, 3))
+    for faces in (np.array([[0, 1]]), np.array([[0, 1, 3]]), np.array([[0, 1, -1]])):
+        with pytest.raises(ValueError, match="Invalid faces"):
+            _ = MeshGridder(Device.CPU).grid(vertices, faces, GRID)
+    empty = MeshGridder(Device.CPU).grid(vertices, np.zeros((0, 3), np.int64), GRID)
+    assert empty.values.shape == GRID.shape
+    assert not np.any(empty.is_valid)
+
+
+def test_only_holes_up_to_the_largest_area_are_filled() -> None:
+    is_valid = np.ones(GRID.shape, np.bool_)
+    is_valid[5, 5:8] = False
+    is_valid[10:12, 10:12] = False
+    # Cells that touch only at a corner are two holes.
+    is_valid[20, 20] = is_valid[21, 21] = False
+    values = np.ones(GRID.shape)
+    for filler in (
+        NearestHoleFiller(HoleSelector(max_area=3)),
+        LaplaceHoleFiller(HoleSelector(max_area=3)),
+    ):
+        filled = filler.fill(Raster(GRID, values, is_valid))
+        assert np.all(filled.is_valid[5, 5:8])
+        assert not np.any(filled.is_valid[10:12, 10:12])
+    single = HoleSelector(max_area=1).holes(is_valid)
+    assert np.count_nonzero(single) == 2
+
+
+def test_surfaces_without_holes_to_fill_are_copied() -> None:
+    values = np.arange(GRID.cell_count, dtype=np.float64).reshape(GRID.shape)
+    surface = Raster(GRID, values, np.ones(GRID.shape, np.bool_))
+    filled = NearestHoleFiller().fill(surface)
+    np.testing.assert_array_equal(filled.values, values)
+    assert filled.values is not surface.values
+    with pytest.raises(ValueError, match="one band"):
+        _ = NearestHoleFiller().fill(
+            Raster(GRID, np.zeros((*GRID.shape, 3)), surface.is_valid)
+        )
+    nothing = np.zeros(GRID.shape, np.bool_)
+    empty = NearestHoleFiller(HoleSelector(is_border_filled=True)).fill(
+        Raster(GRID, values, nothing)
+    )
+    assert not np.any(empty.is_valid)

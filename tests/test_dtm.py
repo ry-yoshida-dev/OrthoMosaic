@@ -127,3 +127,31 @@ def test_progressive_filter_reaches_its_window(window: float) -> None:
     surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
     is_ground = PmfGroundFilter(window=window).classify(surface)
     np.testing.assert_array_equal(is_ground, np.equal(heights, 0.0))
+
+
+@pytest.mark.parametrize(
+    "limited",
+    [
+        CsfGroundFilter(device=Device.CPU, min_region_size=SCENE_GRID.cell_count * 2),
+        CsfGroundFilter(device=Device.CPU, height_threshold=0.0),
+        CsfGroundFilter(device=Device.CPU, smooth_threshold=0.0),
+    ],
+    ids=["region", "height", "smoothness"],
+)
+def test_cloth_post_processing_stays_within_its_limits(
+    limited: CsfGroundFilter,
+) -> None:
+    rows = np.arange(SCENE_GRID.height, dtype=np.float64)[:, None]
+    hills = np.repeat(2.0 * np.sin(rows / 7.0), SCENE_GRID.width, axis=1)
+    surface = Raster(SCENE_GRID, hills, np.ones(SCENE_GRID.shape, np.bool_))
+    raw = CsfGroundFilter(device=Device.CPU, is_slope_smoothed=False).classify(surface)
+    np.testing.assert_array_equal(limited.classify(surface), raw)
+
+
+@pytest.mark.parametrize("ground_filter", FILTERS, ids=["smrf", "pmf", "csf"])
+def test_cells_without_heights_are_never_ground(ground_filter: GroundFilter) -> None:
+    grid = RasterGrid(0.0, 30.0, 1.0, 30, 30)
+    is_valid = np.ones(grid.shape, np.bool_)
+    is_valid[10:13, 4:9] = False
+    flat = Raster(grid, np.full(grid.shape, 12.0), is_valid)
+    np.testing.assert_array_equal(ground_filter.classify(flat), is_valid)

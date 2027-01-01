@@ -16,6 +16,7 @@ from ortho_mosaic.ortho import (
     MultibandBlender,
     OrthoCandidates,
     OrthoSurface,
+    OrthoView,
     SeamCost,
     SharpBlender,
     SurfaceInterpolation,
@@ -561,3 +562,84 @@ def test_blended_colors_stay_in_range(blending: Blending) -> None:
     layers = [ViewLayer(0, 0, 0, bright, seen, seen)]
     result = blending.build().blend(labels, bright, layers)
     np.testing.assert_allclose(result, 1.0, atol=1e-6)
+
+
+def test_visibility_does_not_depend_on_the_chunk_size() -> None:
+    surface = rough_surface()
+    centers = surface.grid.cell_centers().reshape(-1, 2)
+    heights = np.asarray(surface.values, dtype=np.float64).reshape(-1, 1)
+    points = np.concatenate([centers, heights], axis=1)[::37]
+    eye = np.array([120.0, 500.0, 20.0])
+    expected = SurfaceVisibilityTester(surface, device=Device.CPU).is_visible(
+        points, eye
+    )
+    assert 0 < np.count_nonzero(expected) < len(points)
+    single = SurfaceVisibilityTester(surface, device=Device.CPU, chunk_size=1)
+    np.testing.assert_array_equal(single.is_visible(points, eye), expected)
+    with pytest.raises(ValueError, match="chunk size"):
+        _ = SurfaceVisibilityTester(surface, chunk_size=0)
+    with pytest.raises(ValueError, match="finite coordinates"):
+        _ = single.is_visible(np.full((1, 3), np.nan), eye)
+
+
+def test_views_take_images_of_the_camera(views: list[PinholeView]) -> None:
+    camera = views[0].camera
+    shape = (views[0].height, views[0].width)
+    gray = OrthoView(np.ones(shape), camera)
+    assert not gray.image.flags.writeable
+    for image in (
+        np.zeros((*shape, 4), np.uint8),
+        np.zeros((*shape, 1), np.uint8),
+        np.zeros((shape[1], shape[0]), np.uint8),
+        np.full(shape, 1.01),
+        np.full(shape, -0.01),
+        np.full(shape, np.nan),
+        np.zeros(shape, np.uint16),
+    ):
+        with pytest.raises(ValueError, match="Invalid image"):
+            _ = OrthoView(image, camera)
+
+
+def candidates_of(nodes: list[int], views: list[int], score_count: int) -> None:
+    _ = OrthoCandidates(
+        np.array(nodes, dtype=np.int64),
+        np.array(views, dtype=np.int64),
+        np.ones(score_count),
+        np.zeros((len(nodes), 3), np.float32),
+        2,
+        2,
+    )
+
+
+def test_candidates_stay_within_the_nodes_and_views() -> None:
+    candidates_of([0, 1], [0, 1], 2)
+    with pytest.raises(ValueError, match="one length"):
+        candidates_of([0, 1], [0, 1], 1)
+    for node in (-1, 2):
+        with pytest.raises(ValueError, match="nodes in"):
+            candidates_of([node], [0], 1)
+        with pytest.raises(ValueError, match="views in"):
+            candidates_of([0], [node], 1)
+    nothing = np.zeros(0, np.int64)
+    empty = OrthoCandidates(
+        nothing, nothing, np.zeros(0), np.zeros((0, 3), np.float32), 2, 2
+    )
+    _, is_found = empty.find(np.array([0, 1]), np.array([0, 1]))
+    np.testing.assert_array_equal(is_found, [False, False])
+
+
+def test_layers_own_only_cells_they_see_inside_the_grid() -> None:
+    colors = np.zeros((2, 3, 3), np.float32)
+    is_seen = np.ones((2, 3), np.bool_)
+    layer = ViewLayer(0, 4, 5, colors, is_seen, is_seen)
+    assert layer.window == (slice(4, 6), slice(5, 8))
+    with pytest.raises(ValueError, match="Invalid colors"):
+        _ = ViewLayer(0, 0, 0, colors[..., :2], is_seen, is_seen)
+    for seen, own in ((is_seen[:1], is_seen), (is_seen, is_seen[:, :2])):
+        with pytest.raises(ValueError, match="Invalid masks"):
+            _ = ViewLayer(0, 0, 0, colors, seen, own)
+    with pytest.raises(ValueError, match="own cells must be seen"):
+        _ = ViewLayer(0, 0, 0, colors, ~is_seen, is_seen)
+    for top, left in ((-1, 0), (0, -1)):
+        with pytest.raises(ValueError, match="Invalid window"):
+            _ = ViewLayer(0, top, left, colors, is_seen, is_seen)
