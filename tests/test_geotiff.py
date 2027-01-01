@@ -6,6 +6,7 @@ import tifffile
 
 from ortho_mosaic.geotiff import (
     Compression,
+    CrsKind,
     GeoTiffWriter,
     GridCrs,
     NoDataEncoding,
@@ -271,3 +272,22 @@ def test_types_and_predictors_that_do_not_fit_are_refused(tmp_path: Path) -> Non
     )
     with tifffile.TiffFile(path) as tiff:
         assert tiff.pages.first.predictor == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "model", "code_key"),
+    [(CrsKind.PROJECTED, 1, 3072), (CrsKind.GEOGRAPHIC, 2, 2048)],
+)
+def test_geographic_and_projected_systems_use_their_own_keys(
+    tmp_path: Path, kind: CrsKind, model: int, code_key: int
+) -> None:
+    path = tmp_path / "grid.tif"
+    raster = Raster(
+        GRID, np.zeros(GRID.shape, np.float32), np.ones(GRID.shape, np.bool_)
+    )
+    GeoTiffWriter().write(path, raster, GridCrs(4326, kind))
+    with tifffile.TiffFile(path) as tiff:
+        directory = tuple(tiff.pages.first.tags[34735].value)
+    # GTModelTypeGeoKey is 1024; every key has a location, a count, and a value.
+    expected = (1, 1, 0, 3, 1024, 0, 1, model, 1025, 0, 1, 1, code_key, 0, 1, 4326)
+    assert directory == expected

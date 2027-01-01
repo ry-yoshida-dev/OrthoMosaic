@@ -24,6 +24,7 @@ from ortho_mosaic.ortho import (
     TrueOrtho,
     TrueOrthoGenerator,
     ViewLayer,
+    ViewScorer,
     ViewSelection,
 )
 from ortho_mosaic.raster import Raster, RasterGrid
@@ -643,3 +644,32 @@ def test_layers_own_only_cells_they_see_inside_the_grid() -> None:
     for top, left in ((-1, 0), (0, -1)):
         with pytest.raises(ValueError, match="Invalid window"):
             _ = ViewLayer(0, top, left, colors, is_seen, is_seen)
+
+
+@pytest.mark.parametrize("data_term", [DataTerm.VERTICAL_ANGLE, DataTerm.NORMAL_ANGLE])
+@pytest.mark.parametrize("distance", [0.1, 50.0])
+def test_angle_scores_are_cosines_at_any_distance(
+    data_term: DataTerm, distance: float, views: list[PinholeView]
+) -> None:
+    direction = np.array([[0.6, 0.0, -0.8]])
+    points = views[0].camera_center[None, :] + distance * direction
+    scores = ViewScorer(data_term).scores(
+        views[0], points, np.array([[0.75, 0.0]]), np.zeros((1, 2)), 1.0
+    )
+    # The sight is (-0.6, 0, 0.8), and so is the normal of the slope 0.75.
+    expected = 0.8 if data_term == DataTerm.VERTICAL_ANGLE else 1.0
+    np.testing.assert_allclose(scores, [expected], rtol=1e-9)
+
+
+def test_label_nodes_lie_in_the_middle_of_their_cells() -> None:
+    grid = RasterGrid(0.0, 10.0, 1.0, 11, 9)
+    surface = OrthoSurface.from_raster(
+        Raster(grid, np.zeros(grid.shape), np.ones(grid.shape, np.bool_)),
+        SurfaceInterpolation.NEAREST,
+        0.01,
+        Device.CPU,
+        1 << 20,
+    )
+    rows, columns = surface.node_axes(4)
+    np.testing.assert_array_equal(rows, [2, 6, 8])
+    np.testing.assert_array_equal(columns, [2, 6, 10])
