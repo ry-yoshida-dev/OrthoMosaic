@@ -673,3 +673,24 @@ def test_label_nodes_lie_in_the_middle_of_their_cells() -> None:
     rows, columns = surface.node_axes(4)
     np.testing.assert_array_equal(rows, [2, 6, 8])
     np.testing.assert_array_equal(columns, [2, 6, 10])
+
+
+@pytest.mark.parametrize(
+    "shift", [(1.9, 0.0), (-1.9, 0.0), (0.0, 1.9), (0.0, -1.9)], ids=str
+)
+def test_slopes_toward_the_next_cell_hide_points(shift: tuple[float, float]) -> None:
+    grid = RasterGrid(0.0, 11.0, 1.0, 11, 11)
+    heights = np.zeros(grid.shape)
+    # A block around the flat middle, whose foot rises over one cell on every side.
+    heights[:4, :] = heights[7:, :] = 4.0
+    heights[:, :4] = heights[:, 7:] = 4.0
+    surface = Raster(grid, heights, np.ones(grid.shape, np.bool_))
+    tester = SurfaceVisibilityTester(
+        surface, SurfaceInterpolation.BILINEAR, device=Device.CPU
+    )
+    point = np.array([[5.5, 5.5, 0.0]])
+    # The surface rises to 3.6 under the eye, 0.1 before the top of the slope.
+    eye = np.array([5.5 + shift[0], 5.5 + shift[1], 0.0])
+    for height, is_visible in ((3.0, False), (5.0, True)):
+        eye[2] = height
+        assert tester.is_visible(point, eye).tolist() == [is_visible]
